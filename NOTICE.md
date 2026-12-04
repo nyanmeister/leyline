@@ -1,0 +1,58 @@
+# Leyline notices
+
+Leyline's own code and documentation (the engine under `src/`, the bridge under
+`bridge/`, the Qt shell under `qt/`, the scripts under `packaging/` and `tools/`)
+are licensed under the **GNU General Public License, version 3 or later**
+(`GPL-3.0-or-later`). See [LICENSE](LICENSE). Copyright 2026 the Leyline
+contributors. There is no warranty.
+
+## Who wrote it
+
+The code was written by AI coding assistants at the direction of the project's
+owner, who decides what gets built and tests it in daily use. Commits carry the
+assistant and model that wrote them: Claude (Anthropic) for the Qt shell and the
+bridge, Codex (OpenAI) for the engine.
+
+## Artwork
+
+`qt/assets/banner.png` (the setup wizard's banner) and the application icon
+(`qt/assets/leyline.png`, `leyline.ico` and the sizes under `qt/assets/hicolor/`)
+were generated with OpenAI's image model at the owner's direction, picked by him
+from several candidates, and prepared for use by Codex. They are distributed
+with the program under the same licence as the code.
+
+## Third-party material in this repository
+
+| What | Where | Licence |
+|---|---|---|
+| Source Sans 3 (Adobe) | `qt/fonts/SourceSans3-*.otf` | SIL Open Font License 1.1, `qt/fonts/LICENSE-SourceSans3.md` |
+| American English Hunspell dictionary (SCOWL) | `qt/dictionaries/en_US.*` | SCOWL's licence and the affix file's BSD licence, `qt/dictionaries/LICENSE-en_US.txt` |
+| KaTeX fonts, embedded at build time through the `ratex-katex-fonts` crate | not in the tree | SIL Open Font License 1.1, `qt/fonts/LICENSE-KaTeX-fonts.txt` |
+
+These keep their own licences; this notice does not relicense them.
+
+## What a build links
+
+- **Rust crates** named in `Cargo.lock` (Automerge, rusqlite, RaTeX, cxx and
+  what they pull in). Every one is offered under MIT, Apache-2.0, Zlib, the
+  Unlicense or a combination of them, all of which GPLv3 can include. List them
+  with `cargo metadata --locked --format-version 1`.
+- **Qt 6** (Widgets), dynamically linked, under LGPL-3.0.
+- **SQLite**, public domain: the system library on Linux, the copy bundled with
+  `libsqlite3-sys` on Windows.
+- **Hunspell**, optional, under its MPL 1.1 / GPL 2.0 / LGPL 2.1 tri-licence.
+
+A binary package must keep these notices and offer the corresponding source
+that GPLv3 and the LGPL require. The Windows zip made by
+`packaging/windows/build.ps1` does: it carries this file, the GPL, Qt's LGPL,
+the licence files of the linked Rust crates and of Hunspell, and names the
+source tag it was built from. Its Qt DLLs are the unmodified ones from the Qt
+Project's own binaries, bundled by `windeployqt`; the Visual C++ runtime files
+in it are Microsoft's, redistributed as Microsoft permits.
+
+## Names
+
+Logseq is the note-taking program whose Markdown graphs Leyline reads and
+writes. Leyline is an independent project; it contains no Logseq code and is
+not endorsed by the Logseq authors. The TeX delimiter rules follow the
+behaviour of Logseq's parser so that a graph reads the same in both programs.

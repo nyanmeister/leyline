@@ -1,0 +1,116 @@
+#!/usr/bin/env bash
+# leyline-dbgrowth — survey the growth of Leyline's per-device durability database
+# (~/.local/share/leyline/files.sqlite) over time, so growth can be eyeballed for
+# sanity (asked 2026-10-29). Each `sample`
+# records the file size and a per-table byte split (via SQLite's dbstat) plus row
+# counts into its own log database; `show` prints the series with deltas and a
+# sparkline. The target is read OPEN READ-ONLY so a running editor is never disturbed.
+set -euo pipefail
+
+VERSION=0.1.0
+DATA="${XDG_DATA_HOME:-$HOME/.local/share}/leyline"
+TARGET_DEFAULT="$DATA/files.sqlite"
+LOG="$DATA/dbgrowth.sqlite"
+
+die() { printf '%s\n' "$*" >&2; exit 1; }
+have() { command -v "$1" >/dev/null 2>&1; }
+human() { numfmt --to=iec --suffix=B --format='%.1f' "${1:-0}" 2>/dev/null || printf '%sB' "${1:-0}"; }
+
+ensure_log() {
+  sqlite3 "$LOG" "CREATE TABLE IF NOT EXISTS samples(
+      ts TEXT NOT NULL, db TEXT NOT NULL,
+      file_bytes INTEGER NOT NULL, wal_bytes INTEGER NOT NULL,
+      recovery_bytes INTEGER, events_bytes INTEGER, pages_bytes INTEGER,
+      retained_bytes INTEGER, other_bytes INTEGER,
+      recovery_rows INTEGER, events_rows INTEGER, retained_rows INTEGER,
+      pages_rows INTEGER, keep_count INTEGER);"
+}
+
+sample() {
+  local db="${1:-$TARGET_DEFAULT}"
+  [ -f "$db" ] || die "no database at $db"
+  ensure_log
+  local ts file wal ro
+  ts=$(date -Is)
+  file=$(stat -c %s "$db")
+  wal=$(stat -c %s "$db-wal" 2>/dev/null || echo 0)
+  ro="file:$db?mode=ro"
+  # Per-table on-disk bytes from dbstat (one b-tree walk; fine at daily cadence).
+  # Falls back to zeros if dbstat is unavailable in this sqlite build.
+  local split
+  split=$(sqlite3 "$ro" "SELECT
+      coalesce(sum(CASE WHEN name='file_recovery' THEN pgsize END),0),
+      coalesce(sum(CASE WHEN name='file_events' THEN pgsize END),0),
+      coalesce(sum(CASE WHEN name='file_pages' THEN pgsize END),0),
+      coalesce(sum(CASE WHEN name='file_retained' THEN pgsize END),0),
+      coalesce(sum(CASE WHEN name NOT IN('file_recovery','file_events','file_pages','file_retained') THEN pgsize END),0)
+    FROM dbstat;" 2>/dev/null || echo "|||| ")
+  IFS='|' read -r rec_b evt_b pg_b ret_b oth_b <<<"$split"
+  local rows
+  rows=$(sqlite3 "$ro" "SELECT
+      (SELECT count(*) FROM file_recovery),
+      (SELECT count(*) FROM file_events),
+      (SELECT count(*) FROM file_retained),
+      (SELECT count(*) FROM file_pages),
+      coalesce((SELECT keep_count FROM file_recovery_settings WHERE id=1),-1);" 2>/dev/null || echo "||||")
+  IFS='|' read -r rec_r evt_r ret_r pg_r keep <<<"$rows"
+  sqlite3 "$LOG" "INSERT INTO samples VALUES(
+      '$ts','$db',$file,$wal,
+      ${rec_b:-0},${evt_b:-0},${pg_b:-0},${ret_b:-0},${oth_b:-0},
+      ${rec_r:-0},${evt_r:-0},${ret_r:-0},${pg_r:-0},${keep:--1});"
+  printf 'sampled %s  %s (wal %s)  recovery %s/%s rows\n' \
+      "$ts" "$(human "$file")" "$(human "$wal")" "$(human "${rec_b:-0}")" "${rec_r:-0}"
+}
+
+sparkline() {  # stdin: one number per line -> a sparkline on the same output line
+  awk '{v[NR]=$1; if($1>max)max=$1; if(min==""||$1<min)min=$1}
+    END{ split("▁▂▃▄▅▆▇█",b,""); if(max==min){max=min+1}
+      for(i=1;i<=NR;i++){ k=int((v[i]-min)/(max-min)*7)+1; printf "%s", b[k] } print "" }'
+}
+
+show() {
+  local db="${1:-$TARGET_DEFAULT}" limit="${2:-30}"
+  [ -f "$LOG" ] || die "no samples yet — run: $(basename "$0") sample"
+  local n; n=$(sqlite3 "$LOG" "SELECT count(*) FROM samples WHERE db='$db';")
+  [ "${n:-0}" -gt 0 ] || die "no samples for $db yet"
+  printf '\nLeyline DB growth — %s\n' "$db"
+  printf 'samples: %s   trend (file size): ' "$n"
+  sqlite3 "$LOG" "SELECT file_bytes FROM samples WHERE db='$db' ORDER BY ts;" | sparkline
+  printf '\n%-20s %10s %9s  %8s %7s %7s %7s  %7s %6s  %4s\n' \
+      "when" "total" "Δ" "recovery" "events" "pages" "retain" "rec.rows" "evts" "keep"
+  # Pull the rows and format with deltas in awk (numfmt per field is too slow in a loop).
+  sqlite3 -separator '|' "$LOG" \
+    "SELECT ts,file_bytes,recovery_bytes,events_bytes,pages_bytes,retained_bytes,recovery_rows,events_rows,keep_count
+     FROM samples WHERE db='$db' ORDER BY ts DESC LIMIT $limit;" \
+  | awk -F'|' '
+      function h(x,  u,i){ split("B K M G T",u," "); i=1; while(x>=1024&&i<5){x/=1024;i++} return sprintf("%.1f%s",x,u[i]) }
+      { rows[NR]=$0 }
+      END{
+        for(i=NR;i>=1;i--){ split(rows[i],f,"|"); order[++m]=i; bytes[m]=f[2] }
+        for(j=1;j<=m;j++){ i=order[j]; split(rows[i],f,"|");
+          d = (j>1)? bytes[j]-bytes[j-1] : 0;
+          ds = (j>1)? sprintf("%s%s",(d>=0?"+":"-"),h(d<0?-d:d)) : "—";
+          f[1]=substr(f[1],1,16); sub("T"," ",f[1]);
+          printf "%-20s %10s %9s  %8s %7s %7s %7s  %7s %6s  %4s\n",
+            f[1], h(f[2]), ds, h(f[3]), h(f[4]), h(f[5]), h(f[6]), f[7], f[8], (f[9]==-1?"-":f[9]);
+        }
+      }'
+  printf '\n'
+}
+
+case "${1:-show}" in
+  --version|-V) printf 'leyline-dbgrowth %s\n' "$VERSION" ;;
+  sample)       shift; sample "${1:-}" ;;
+  show)         shift; show "${1:-$TARGET_DEFAULT}" "${2:-30}" ;;
+  -h|--help|help)
+    cat <<EOF
+leyline-dbgrowth $VERSION — survey Leyline's durability DB growth over time
+  sample [DB]        record one snapshot (default: $TARGET_DEFAULT)
+  show   [DB] [N]    print the last N samples with deltas + a sparkline (default 30)
+  --version
+Log database: $LOG
+A systemd user timer (leyline-dbgrowth.timer) samples daily once installed.
+EOF
+    ;;
+  *) die "unknown command: $1 (try --help)" ;;
+esac

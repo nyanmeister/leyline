@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily Leyline DB growth sample
+
+[Timer]
+OnCalendar=daily
+Persistent=true
+RandomizedDelaySec=300
+
+[Install]
+WantedBy=timers.target

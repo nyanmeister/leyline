@@ -1,0 +1,20 @@
+[package]
+name = "leyline-bridge"
+version = "0.8.9"
+edition = "2024"
+description = "C++ bridge (cxx) from the Qt shell to the Leyline engine"
+license = "GPL-3.0-or-later"
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+leyline = { path = "..", default-features = false }
+cxx = "1"
+ratex-parser = "=0.1.16"
+ratex-layout = "=0.1.16"
+ratex-types = "=0.1.16"
+ratex-katex-fonts = "=0.1.16"
+
+[build-dependencies]
+cxx-build = "1"

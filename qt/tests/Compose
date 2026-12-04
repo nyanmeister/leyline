@@ -1,0 +1,3 @@
+include "%L"
+<Multi_key> <Return> <a> : "Å" U00C5
+<Multi_key> <Tab> <a> : "Ω" U03A9

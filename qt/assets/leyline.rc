@@ -1,0 +1,3 @@
+// The icon Explorer and the task bar show for leyline-qt.exe. Qt's window icon
+// (main.cpp) does not reach the file itself; this resource does.
+IDI_ICON1 ICON "leyline.ico"

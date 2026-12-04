@@ -1,0 +1,8 @@
+[Unit]
+Description=Sample Leyline durability DB size for the growth survey
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/leyline-dbgrowth sample
+Nice=10
+IOSchedulingClass=idle
