@@ -1,9 +1,11 @@
-#include "graph_layout.h"
+#include "graph_canvas.h"
 #include "graph_view.h"
 #include "tabbar.h"
 #include "library.h"
 #include "rows.h"
 #include "window.h"
+#include "backdrop.h"
+#include <QSlider>
 #include "recycle_dialog.h"
 #include "graph_setup.h"
 #include "setup_wizard.h"
@@ -18,8 +20,13 @@
 #include <QSettings>
 #include <QSpinBox>
 #include <QApplication>
+#include <QBuffer>
+#include <QPaintEvent>
+#include <QRegion>
+#include <QtEndian>
 #include <QCheckBox>
 #include <QClipboard>
+#include <QCryptographicHash>
 #include <QComboBox>
 #include <QDoubleSpinBox>
 #include <QFontComboBox>
@@ -37,12 +44,14 @@
 #include <QLineEdit>
 #include <QFrame>
 #include <QListWidget>
+#include <QMap>
 #include <QMenu>
 #include <QPlainTextEdit>
 #include <QPointer>
 #include <QPushButton>
 #include <QRadioButton>
 #include <QRandomGenerator>
+#include <QRegularExpression>
 #include <QScrollBar>
 #include <QSplitter>
 #include <QStandardPaths>
@@ -69,6 +78,136 @@ public:
     QList<QUrl> urls;
 public slots:
     void open(const QUrl &url) { urls.push_back(url); }
+};
+
+// An animated PNG put together chunk by chunk, for the reader to be tested on. The
+// checksum is worked bit by bit here, not from the reader's table.
+struct ApngPart {
+    QImage image;
+    QPoint at;
+    int over = 0, under = 1000;  // its time, as the fraction the format stores
+    int after = 0;               // 0 stays, 1 emptied, 2 reverts
+    int blend = 0;               // 0 replaces, 1 over
+};
+
+static QByteArray big(quint32 value, int bytes = 4) {
+    QByteArray out;
+    for (int shift = 8 * (bytes - 1); shift >= 0; shift -= 8) out += char((value >> shift) & 0xff);
+    return out;
+}
+
+static QByteArray pngChunk(const char *name, const QByteArray &data) {
+    const QByteArray body = QByteArray(name, 4) + data;
+    quint32 sum = ~0u;
+    for (const char byte : body) {
+        sum ^= quint8(byte);
+        for (int k = 0; k < 8; ++k) sum = (sum >> 1) ^ (0xedb88320u & (0u - (sum & 1)));
+    }
+    return big(quint32(data.size())) + body + big(~sum);
+}
+
+static QByteArray pngOf(const QImage &image) {
+    QByteArray bytes;
+    QBuffer buffer(&bytes);
+    buffer.open(QIODevice::WriteOnly);
+    image.convertToFormat(QImage::Format_RGBA8888).save(&buffer, "PNG");
+    return bytes;
+}
+
+// The picture data of a PNG file: what its IDAT chunks hold.
+static QByteArray pngData(const QByteArray &png) {
+    QByteArray data;
+    for (qsizetype at = 8; at + 12 <= png.size();) {
+        const quint32 length = qFromBigEndian<quint32>(png.constData() + at);
+        if (png.mid(at + 4, 4) == "IDAT") data += png.mid(at + 8, length);
+        at += 12 + qsizetype(length);
+    }
+    return data;
+}
+
+// still is what a plain PNG reader shows. With stillIsFirst it is also frame 0, and
+// parts[0] gives that frame's time and what becomes of it.
+static QByteArray apngOf(const QImage &still, bool stillIsFirst, const QList<ApngPart> &parts, int plays) {
+    const QByteArray stillPng = pngOf(still);
+    QByteArray file = stillPng.left(33);  // the signature and IHDR
+    quint32 sequence = 0;
+    const auto control = [&](const ApngPart &p) {
+        return pngChunk("fcTL", big(sequence++) + big(p.image.width()) + big(p.image.height()) + big(p.at.x()) + big(p.at.y()) +
+                                    big(p.over, 2) + big(p.under, 2) + big(p.after, 1) + big(p.blend, 1));
+    };
+    file += pngChunk("acTL", big(parts.size()) + big(plays));
+    if (stillIsFirst) file += control(parts.first());
+    file += pngChunk("IDAT", pngData(stillPng));
+    for (int i = stillIsFirst ? 1 : 0; i < parts.size(); ++i) {
+        file += control(parts.at(i));
+        file += pngChunk("fdAT", big(sequence++) + pngData(pngOf(parts.at(i).image)));
+    }
+    return file + pngChunk("IEND", {});
+}
+
+// A file with bytes written over the data of the nth chunk of a name.
+static QByteArray overwritten(QByteArray file, const char *name, int nth, int offset, const QByteArray &bytes) {
+    qsizetype at = -1;
+    for (int i = 0; i <= nth; ++i) at = file.indexOf(name, at + 1);
+    return at < 0 ? QByteArray() : file.replace(at + 4 + offset, bytes.size(), bytes);
+}
+
+static QImage solid(int w, int h, const QColor &colour) {
+    QImage image(w, h, QImage::Format_RGBA8888);
+    image.fill(colour);
+    return image;
+}
+
+static QByteArray bytesOf(const QString &path) {
+    QFile file(path);
+    return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+}
+
+static bool putBytes(const QString &path, const QByteArray &bytes) {
+    QFile file(path);
+    return file.open(QIODevice::WriteOnly | QIODevice::Truncate) && file.write(bytes) == bytes.size();
+}
+
+// The themes folder's record of the shipped themes Leyline wrote there (`.shipped`,
+// `token = digest` lines under `;` comments), read here without theme.cpp's reader.
+static QMap<QString, QString> shippedRecord() {
+    QMap<QString, QString> record;
+    for (const QByteArray &line : bytesOf(QDir(userThemesFolder()).filePath(".shipped")).split('\n')) {
+        if (line.startsWith(';') || line.isEmpty()) continue;
+        const QList<QByteArray> parts = line.split('=');
+        if (parts.size() == 2) record.insert(QString::fromUtf8(parts.at(0).trimmed()), QString::fromUtf8(parts.at(1).trimmed()));
+    }
+    return record;
+}
+
+// Sets one theme's line of that record, leaving the rest of the file as it is.
+static bool setShippedRecord(const QString &token, const QString &digest) {
+    const QString path = QDir(userThemesFolder()).filePath(".shipped");
+    QList<QByteArray> lines = bytesOf(path).split('\n');
+    int set = 0;
+    for (QByteArray &line : lines)
+        if (!line.startsWith(';') && line.split('=').value(0).trimmed() == token.toUtf8()) {
+            line = token.toUtf8() + " = " + digest.toUtf8();
+            ++set;
+        }
+    return set == 1 && putBytes(path, lines.join('\n'));
+}
+
+// The themes folder as a fresh profile has it: nothing of the user's, every shipped theme
+// written from its original.
+static void freshThemesFolder() {
+    QDir(userThemesFolder()).removeRecursively();
+    reloadThemes();
+}
+
+// Records what a widget is asked to paint.
+class Painted : public QObject {
+public:
+    QList<QRegion> seen;
+    bool eventFilter(QObject *, QEvent *event) override {
+        if (event->type() == QEvent::Paint) seen << static_cast<QPaintEvent *>(event)->region();
+        return false;
+    }
 };
 
 class Navigation : public QObject {
@@ -192,7 +331,19 @@ private:
     QGraphicsView *canvas(Reader *reader) {
         return reader->findChild<QGraphicsView *>("graphCanvas");
     }
+    GraphCanvas *graphMap(QWidget *within) { return within->findChild<GraphCanvas *>("graphMap"); }
+    // A click on a page of the graph: on the map when the whole graph shows, else on
+    // its card in the view around one page.
     void clickGraphPage(Reader *reader, const QString &path, Qt::MouseButton button = Qt::LeftButton) {
+        if (auto *map = graphMap(reader); map && map->isVisible()) {
+            const int page = map->pageIndex(path);
+            QVERIFY2(page >= 0, qPrintable(path));
+            const QPoint point = map->pagePoint(page);
+            QVERIFY(map->rect().contains(point));
+            QTest::mouseClick(map, button, Qt::NoModifier, point);
+            QCoreApplication::processEvents();
+            return;
+        }
         auto *view = canvas(reader);
         QVERIFY(view);
         for (auto *item : view->scene()->items()) {
@@ -437,9 +588,17 @@ private slots:
       QTest::mouseClick(options, Qt::LeftButton);
       QPointer<OptionsDialog> dialog = window.findChild<OptionsDialog *>("options");
       QVERIFY(dialog && dialog->isVisible());
-      for (const char *name : {"theme-dark", "theme-light", "theme-system"}) QVERIFY2(dialog->findChild<QRadioButton *>(name), name);
-      QVERIFY(dialog->findChild<QRadioButton *>("theme-dark")->isChecked());
-      QCOMPARE(dialog->findChild<QRadioButton *>("theme-system")->text(), QString("Follow the desktop"));
+      // One swatch per theme, the palette-following three first, and only dark chosen.
+      const QList<ThemeChoice> themes = themeChoices();
+      QCOMPARE(themes.size(), 20);
+      QCOMPARE(themes.at(0).token + themes.at(1).token + themes.at(2).token, QString("darklightsystem"));
+      for (const ThemeChoice &theme : themes) {
+          auto *swatch = dialog->findChild<QAbstractButton *>("theme-" + theme.token);
+          QVERIFY2(swatch, qPrintable(theme.token));
+          QCOMPARE(swatch->text(), theme.title);
+          QCOMPARE(swatch->isChecked(), theme.token == "dark");
+      }
+      QCOMPARE(dialog->findChild<QAbstractButton *>("theme-system")->text(), QString("Follow the desktop"));
       QVERIFY(dialog->findChild<QFontComboBox *>("fontFamily"));
       QVERIFY(dialog->findChild<QDoubleSpinBox *>("fontSize"));
       QVERIFY(dialog->findChild<QSpinBox *>("columnWidth"));
@@ -454,7 +613,20 @@ private slots:
               seen.push_back({label->mapTo(dialog.data(), QPoint()).y(), label->text()});
       std::sort(seen.begin(), seen.end());
       for (const auto &[y, text] : seen) headings << text;
-      QCOMPARE(headings, (QStringList{"THEME", "TEXT", "READING", "MATH", "SPELLING"}));
+      QCOMPARE(headings, (QStringList{"TEXT", "READING", "MATH", "SPELLING"}));
+      // Three tabs; the swatches are on Theme, and with them moved the dialog is no
+      // taller than it was with three radio buttons (it had reached 893 px with the
+      // swatches under General: taller than a laptop screen).
+      auto *optionTabs = dialog->findChild<QTabWidget *>("optionTabs");
+      QCOMPARE(optionTabs->count(), 3);
+      QCOMPARE(optionTabs->tabText(0) + "|" + optionTabs->tabText(1) + "|" + optionTabs->tabText(2), QString("General|Theme|Keys"));
+      QVERIFY(optionTabs->widget(1)->isAncestorOf(dialog->findChild<QAbstractButton *>("theme-aero")));
+      QVERIFY2(dialog->height() <= 700, qPrintable(QString::number(dialog->height())));
+      // The shipped themes are all in view: their pictures scroll only once the user's own are many.
+      auto *swatches = dialog->findChild<QScrollArea *>("themeSwatches");
+      QVERIFY(swatches);
+      QCOMPARE(swatches->height(), swatches->widget()->sizeHint().height());
+      QVERIFY(dialog->findChild<QLabel *>("themeNotes")->isHidden());
       // Advanced: opening it closes Options (one copy of the settings at a time) and it
       // no longer holds the spelling rows.
       QTest::mouseClick(advanced, Qt::LeftButton);
@@ -493,26 +665,1431 @@ private slots:
       dialog->findChild<QCheckBox *>("smoothScrolling")->click();  // another setting: no theme signal
       QCOMPARE(spy.count(), 0);
       dialog->findChild<QCheckBox *>("smoothScrolling")->click();
-      dialog->findChild<QRadioButton *>("theme-light")->click();
+      dialog->findChild<QAbstractButton *>("theme-light")->click();
       QCOMPARE(spy.count(), 1);
       QCOMPARE(spy.at(0).at(0).toString(), QString("light"));
       QCOMPARE(stored(), QString("light"));
-      dialog->findChild<QRadioButton *>("theme-light")->click();  // already chosen: nothing
+      dialog->findChild<QAbstractButton *>("theme-light")->click();  // already chosen: nothing
       QCOMPARE(spy.count(), 1);
-      dialog->findChild<QRadioButton *>("theme-system")->click();
+      dialog->findChild<QAbstractButton *>("theme-system")->click();
       QCOMPARE(spy.count(), 2);
       QCOMPARE(stored(), QString("system"));
-      dialog->findChild<QRadioButton *>("theme-dark")->click();
+      dialog->findChild<QAbstractButton *>("theme-dark")->click();
       QCOMPARE(spy.count(), 3);
       QCOMPARE(spy.at(2).at(0).toString(), QString("dark"));
       QCOMPARE(stored(), QString("dark"));
-      // A stored value outside the three reads as dark.
+      // A scheme is chosen, saved and read back like the three.
+      dialog->findChild<QAbstractButton *>("theme-aero-dark")->click();
+      QCOMPARE(spy.count(), 4);
+      QCOMPARE(spy.at(3).at(0).toString(), QString("aero-dark"));
+      QCOMPARE(stored(), QString("aero-dark"));
+      {
+          Settings kept;
+          kept.load();
+          QCOMPARE(kept.theme, QString("aero-dark"));
+      }
+      // A stored value that names no theme reads as dark.
       QSettings(QSettings::IniFormat, QSettings::UserScope, "leyline", "leyline").setValue("look/theme", "sepia");
       Settings odd;
       odd.load();
       QCOMPARE(odd.theme, QString("dark"));
       QSettings(QSettings::IniFormat, QSettings::UserScope, "leyline", "leyline").remove("look/theme");
       dialog->close();
+  }
+  void everyThemeKeepsItsTextReadable() {
+      // WCAG 2 contrast, worked from its definition here and not taken from theme.cpp:
+      // relative luminance L = 0.2126 R + 0.7152 G + 0.0722 B over linearised channels,
+      // ratio (L1 + 0.05) / (L2 + 0.05). Floors: 7 for body text (AAA), 4.5 for every
+      // other text (AA), 3 for the selected row's white text (the floor for large text
+      // and interface parts; the grey dark's 3.5 was there before the schemes).
+      auto luminance = [](const QColor &c) {
+          auto linear = [](double v) { return v <= 0.04045 ? v / 12.92 : std::pow((v + 0.055) / 1.055, 2.4); };
+          return 0.2126 * linear(c.redF()) + 0.7152 * linear(c.greenF()) + 0.0722 * linear(c.blueF());
+      };
+      auto contrast = [&](const QColor &a, const QColor &b) {
+          const double la = luminance(a), lb = luminance(b);
+          return (std::max(la, lb) + 0.05) / (std::min(la, lb) + 0.05);
+      };
+      // The formula against published values: black on white is 21, #767676 on white is
+      // the lightest grey that passes AA (4.54), #777777 just fails (4.48).
+      QCOMPARE(contrast(Qt::white, Qt::black), 21.0);
+      QVERIFY(qAbs(contrast(QColor("#767676"), Qt::white) - 4.54) < 0.01);
+      QVERIFY(qAbs(contrast(QColor("#777777"), Qt::white) - 4.48) < 0.01);
+      QStringList low;
+      for (const ThemeChoice &theme : themeChoices()) {
+          const Theme &t = theme.look;
+          const struct { const char *what; QColor ink, ground; double floor; } pairs[] = {
+              {"text on the page", t.text, t.surface, 7},
+              {"text on the sidebar", t.text, theme.window, 7},
+              {"heading", t.heading, t.surface, 4.5},
+              {"link", t.link, t.surface, 4.5},
+              {"tag", t.tag, t.surface, 4.5},
+              {"muted", t.muted, t.surface, 4.5},
+              {"muted on the sidebar", t.muted, theme.window, 4.5},
+              {"warning", t.warn, t.surface, 4.5},
+              {"warning on the sidebar", t.warn, theme.window, 4.5},
+              {"highlighted text", t.markText, t.mark, 4.5},
+              {"lit row", t.goldText, t.goldBg, 4.5},
+              {"link on a chip", t.link, t.refBg, 4.5},
+              {"selected row", Qt::white, t.accent, 3},
+          };
+          for (const auto &pair : pairs)
+              if (const double ratio = contrast(pair.ink, pair.ground); ratio < pair.floor)
+                  low << QString("%1: %2 %3 on %4 is %5, floor %6").arg(theme.token, pair.what, pair.ink.name(), pair.ground.name())
+                             .arg(ratio, 0, 'f', 2).arg(pair.floor);
+      }
+      QVERIFY2(low.isEmpty(), qPrintable("\n" + low.join("\n")));
+      // The program's own report, which the Theme tab shows for a theme of the user's, held
+      // to the same published values: it agrees that the shipped themes have nothing to
+      // report, and it reports grey #777777 text on white, 4.48, on the page and the sidebar.
+      QCOMPARE(contrastRatio(Qt::white, Qt::black), 21.0);
+      for (const ThemeChoice &theme : themeChoices()) QVERIFY2(themeReadability(theme).isEmpty(), qPrintable(theme.token));
+      ThemeChoice grey;
+      grey.window = Qt::white;
+      for (QColor Theme::*ground : {&Theme::surface, &Theme::mark, &Theme::goldBg, &Theme::refBg}) grey.look.*ground = Qt::white;
+      for (QColor Theme::*ink : {&Theme::heading, &Theme::link, &Theme::tag, &Theme::muted, &Theme::warn, &Theme::markText, &Theme::goldText, &Theme::accent})
+          grey.look.*ink = Qt::black;
+      grey.look.text = QColor("#777777");
+      QCOMPARE(themeReadability(grey), (QStringList{"text on the page #777777 on #ffffff is 4.48, floor 7", "text on the sidebar #777777 on #ffffff is 4.48, floor 7"}));
+  }
+  void aThemeFileIsReadKeyByKeyAndSaysWhatIsWrongWithIt() {
+      // Four colours make a theme; what the file leaves out stays unset for the program to mix.
+      QStringList problems;
+      ThemeFile t = parseThemeFile("name = Plum\n\n[colours]\nwindow = #241f2e\nbase = #1b1723\ntext = #e7e0f0\naccent = #7d5bd0\n", &problems);
+      QCOMPARE(problems, QStringList());
+      QCOMPARE(t.title, QString("Plum"));
+      QCOMPARE(t.window.name() + t.base.name() + t.text.name() + t.accent.name(), QString("#241f2e#1b1723#e7e0f0#7d5bd0"));
+      QVERIFY(!t.heading.isValid() && !t.link.isValid() && !t.tag.isValid() && !t.bullet.isValid() && !t.lit.isValid() && !t.second.isValid());
+      QVERIFY(t.sheet.isEmpty() && t.inks.isEmpty() && !t.orbs && !t.square && t.backdrops.isEmpty());
+      // Everything a file can say, behind a byte order mark, with Windows line ends, notes,
+      // the American spelling of the section, a three-digit colour and a name full of the
+      // format's own marks.
+      const QString full = QString(QChar(0xfeff)) +
+          "; a note\r\n# another\r\nname = Glass = and ; more\r\n[colors]\r\n  window=#abc\r\nbase = #000000\r\ntext = #FFFFFF\r\n"
+          "accent = #123456\r\nheading = #010203\r\nlink = #040506\r\ntag = #070809\r\nbullet = #0a0b0c\r\nlit = #0d0e0f\r\nsecond = #101112\r\n"
+          "[chrome]\r\nsheet = gloss\r\norbs = yes\r\nsquare = No\r\n[inks]\r\nback0 = #112233\r\nfield = rgba(0, 0, 0, 0.38)\r\n"
+          "[art]\r\nforest = The Forest\r\nsea-2 = Sea\r\n";
+      t = parseThemeFile(full, &problems);
+      QCOMPARE(problems, QStringList());
+      QCOMPARE(t.title, QString("Glass = and ; more"));
+      QCOMPARE(t.window.name() + t.base.name() + t.text.name() + t.accent.name(), QString("#aabbcc#000000#ffffff#123456"));
+      QCOMPARE(t.heading.name() + t.link.name() + t.tag.name() + t.bullet.name() + t.lit.name() + t.second.name(),
+               QString("#010203#040506#070809#0a0b0c#0d0e0f#101112"));
+      QCOMPARE(t.sheet, QString("gloss"));
+      QVERIFY(t.orbs && !t.square);
+      QCOMPARE(t.inks.size(), 2);
+      QCOMPARE(t.inks.at(0).first + "=" + t.inks.at(0).second + "|" + t.inks.at(1).first + "=" + t.inks.at(1).second,
+               QString("back0=#112233|field=rgba(0, 0, 0, 0.38)"));
+      QCOMPARE(t.ink("field"), QString("rgba(0, 0, 0, 0.38)"));
+      QVERIFY(t.ink("nothing").isEmpty());
+      QVERIFY(t.backdrops == (QList<BackdropChoice>{{"forest", "The Forest"}, {"sea-2", "Sea"}}));
+
+      // Each fault is named, with its line. Lines are counted from 1; `four` is five lines.
+      auto faults = [](const QString &text) {
+          QStringList found;
+          parseThemeFile(text, &found);
+          return found;
+      };
+      const QString four = "[colours]\nwindow = #111111\nbase = #222222\ntext = #eeeeee\naccent = #3366cc\n";
+      QCOMPARE(faults(four), QStringList());
+      QCOMPARE(faults("[colours]\nwindow = #111111\nbase = #222222\ntext = #eeeeee\naccent = purple\n"),
+               QStringList{"line 5: accent = purple is not a colour; write it as #rrggbb"});
+      // A misspelt key is a fault of its own, and the colour it meant is missing.
+      QCOMPARE(faults("[colours]\nwindow = #111111\nbase = #222222\ntext = #eeeeee\nacent = #3366cc\n"),
+               (QStringList{"line 5: acent is not a colour of a theme",
+                            "[colours] has no accent (the selected row and selected text; white text sits on it)"}));
+      QCOMPARE(faults(four + "[colour]\nwindow = #000000\n"),
+               QStringList{"line 6: [colour] is not a section; the sections are [colours], [chrome], [inks] and [art]"});
+      QCOMPARE(faults(four + "text = #000000\n"), QStringList{"line 6: text is set twice"});
+      QCOMPARE(faults(four + "just words\n"), QStringList{"line 6: \"just words\" is not written as key = value"});
+      QCOMPARE(faults(four + "link =\n"), QStringList{"line 6: \"link =\" is not written as key = value"});
+      QCOMPARE(faults("title = Plum\n" + four), QStringList{"line 1: title is not a key here; above the sections there is only name"});
+      QCOMPARE(faults(four + "[chrome]\nsheet = My Sheet\norbs = maybe\nglow = yes\n"),
+               (QStringList{"line 7: sheet = My Sheet is not the name of a sheet", "line 8: orbs is yes or no",
+                            "line 9: glow is not a key of [chrome]; they are sheet, orbs and square"}));
+      // An ink is pasted into a style sheet: one that could end its rule and begin another is refused.
+      QCOMPARE(faults(four + "[inks]\nfield = red; } QWidget { color: red\nbad name = #000000\n"),
+               (QStringList{"line 7: field = red; } QWidget { color: red is not a colour; write #rrggbb or rgba(r, g, b, a)",
+                            "line 8: bad name is not an ink's name"}));
+      QCOMPARE(faults(four + "[art]\nnone = Nothing\nMy Pic = Mine\n"),
+               (QStringList{"line 7: none means no picture; give this one another name",
+                            "line 8: My Pic cannot name a picture; use lower-case letters, digits and hyphens"}));
+      QCOMPARE(faults(""), (QStringList{"[colours] has no window (the sidebar, dialogs and buttons)", "[colours] has no base (the page)",
+                                        "[colours] has no text (text, on the page and the sidebar)",
+                                        "[colours] has no accent (the selected row and selected text; white text sits on it)"}));
+      QVERIFY(isThemeToken("aero-dark") && isThemeToken("a_1") && isThemeToken("7"));
+      QVERIFY(!isThemeToken("Aero") && !isThemeToken("") && !isThemeToken("-a") && !isThemeToken("a b") && !isThemeToken("../x") && !isThemeToken("a.b"));
+  }
+  void aThemeFileSurvivesBeingWrittenAndReadBack() {
+      // Generated themes, a new seed each run: whatever the writer puts out, the reader
+      // gives back the same theme with nothing to say about it.
+      const quint32 seed = qEnvironmentVariableIsSet("LEYLINE_THEME_SEED") ? qEnvironmentVariable("LEYLINE_THEME_SEED").toUInt()
+                                                                             : QRandomGenerator::global()->generate();
+      qInfo("theme file seed %u (replay with LEYLINE_THEME_SEED)", seed);
+      QRandomGenerator random(seed);
+      auto pick = [&](int n) { return int(random.bounded(n)); };
+      auto colour = [&] { return QColor(pick(256), pick(256), pick(256)); };
+      auto word = [&](const QString &alphabet, int least, int most) {
+          QString w;
+          for (int n = least + pick(most - least + 1); n > 0; --n) w += alphabet.at(pick(alphabet.size()));
+          return w;
+      };
+      // A title may hold anything the format itself is written with.
+      const QString marks = QString::fromUtf8("abc XYZ=;#[]\"'-_.:,()@\xc3\xa9\xe6\x97\xa5\xe6\x9c\xac");
+      const QString lower = "abcdefghijklmnopqrstuvwxyz", alnum = lower + "ABCXYZ0123456789", tokenRest = lower + "0123456789-_";
+      auto title = [&] {
+          const QString t = word(marks, 1, 20).trimmed();
+          return t.isEmpty() ? QString("T") : t;
+      };
+      int sheets = 0, arts = 0, bare = 0, awkward = 0, alpha = 0;
+      for (int round = 0; round < 500; ++round) {
+          ThemeFile t;
+          if (pick(8)) t.title = title();
+          t.window = colour(), t.base = colour(), t.text = colour(), t.accent = colour();
+          for (QColor ThemeFile::*optional : {&ThemeFile::heading, &ThemeFile::link, &ThemeFile::tag, &ThemeFile::bullet, &ThemeFile::lit, &ThemeFile::second})
+              if (pick(2)) t.*optional = colour();
+          if (pick(2)) t.sheet = word(lower, 1, 1) + word(tokenRest, 0, 10);
+          for (int n = pick(6); n > 0; --n) {
+              const QString name = word(lower + "ABC", 1, 1) + word(alnum, 0, 8);
+              if (!t.ink(name).isEmpty()) continue;
+              const QStringList values = {colour().name(), QString("rgba(%1, %2, %3, 0.%4)").arg(pick(256)).arg(pick(256)).arg(pick(256)).arg(pick(100)),
+                                          QString("rgba(%1,%2,%3,0.5)").arg(pick(256)).arg(pick(256)).arg(pick(256)), "transparent"};
+              t.inks.append({name, values.at(pick(values.size()))});
+          }
+          t.orbs = pick(2), t.square = pick(2);
+          for (int n = pick(4); n > 0; --n) {
+              const QString token = "p" + word(tokenRest, 0, 8);
+              if (std::none_of(t.backdrops.cbegin(), t.backdrops.cend(), [&](const BackdropChoice &b) { return b.token == token; })) t.backdrops.append({token, title()});
+          }
+          for (bool notes : {false, true}) {
+              QStringList problems;
+              const QString text = writeThemeFile(t, notes);
+              const ThemeFile back = parseThemeFile(text, &problems);
+              QVERIFY2(problems.isEmpty(), qPrintable(QString("seed %1 round %2: %3\n%4").arg(seed).arg(round).arg(problems.join("; "), text)));
+              QVERIFY2(back == t, qPrintable(QString("seed %1 round %2\n%3").arg(seed).arg(round).arg(text)));
+          }
+          sheets += !t.sheet.isEmpty();
+          arts += !t.backdrops.isEmpty();
+          bare += !t.heading.isValid();
+          awkward += t.title.contains('=') || t.title.contains(';') || t.title.startsWith('[') || t.title.startsWith('#');
+          alpha += std::any_of(t.inks.cbegin(), t.inks.cend(), [](const auto &ink) { return ink.second.startsWith("rgba"); });
+      }
+      // The generator made the cases it is here for; one that cannot is a pass that means nothing.
+      QVERIFY2(sheets > 150 && arts > 150 && bare > 150 && awkward > 100 && alpha > 100,
+               qPrintable(QString("%1 %2 %3 %4 %5").arg(sheets).arg(arts).arg(bare).arg(awkward).arg(alpha)));
+  }
+  void everyShippedThemeFolderIsInThePickerAndSound() {
+      // A folder under qt/themes is compiled in without being named anywhere; the picker's
+      // order is a list in theme.cpp. One that is in the first and not the second would
+      // ship and never be seen.
+      QStringList listed;
+      for (const ThemeChoice &theme : themeChoices().mid(3)) listed << theme.token;
+      QCOMPARE(listed.size(), 17);
+      listed.sort();
+      QCOMPARE(QDir(":/themes").entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name), listed);
+      QCOMPARE(themeProblems(), QStringList());
+  }
+  void eachShippedThemeIsWrittenIntoTheThemesFolderAsItsOriginal() {
+      const QDir folder(userThemesFolder());
+      QVERIFY2(QStandardPaths::isTestModeEnabled() || folder.path().startsWith(QDir::tempPath()), qPrintable(folder.path()));
+      auto tidy = qScopeGuard(freshThemesFolder);
+      freshThemesFolder();
+      const QStringList tokens = QDir(":/themes").entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name);
+      QCOMPARE(tokens.size(), 17);
+      const QMap<QString, QString> record = shippedRecord();
+      QCOMPARE(record.keys(), tokens);
+      for (const QString &token : tokens) {
+          const QDir original(":/themes/" + token), placed(folder.filePath(token));
+          const QStringList files = original.entryList(QDir::Files, QDir::Name);
+          QVERIFY2(files.contains("theme.ini"), qPrintable(token));
+          QCOMPARE(placed.entryList(QDir::Files, QDir::Name), files);
+          for (const QString &file : files) QVERIFY2(bytesOf(placed.filePath(file)) == bytesOf(original.filePath(file)), qPrintable(token + "/" + file));
+          // The record holds the digest the build worked out; the run-time digest of the
+          // compiled-in original must agree with it, or every start would see an update.
+          QCOMPARE(record.value(token), themeFolderDigest(original.path()));
+      }
+      // The digest is SHA-256 over one "<file> <its SHA-256>" line per file in name order:
+      // worked out here for a theme of one file and for one with a picture before theme.ini.
+      auto sha = [](const QByteArray &bytes) { return QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex(); };
+      const QByteArray nordLines = "theme.ini " + sha(bytesOf(":/themes/nord/theme.ini")) + "\n";
+      QCOMPARE(record.value("nord"), QString::fromLatin1(sha(nordLines)));
+      const QByteArray tideLines = "soundings.png " + sha(bytesOf(":/themes/tidewater/soundings.png")) + "\n"
+                                 + "theme.ini " + sha(bytesOf(":/themes/tidewater/theme.ini")) + "\n";
+      QCOMPARE(record.value("tidewater"), QString::fromLatin1(sha(tideLines)));
+      QCOMPARE(themeProblems(), QStringList());
+      QCOMPARE(themeUpdates(), QStringList());
+  }
+  void editingAShippedThemesFolderChangesThatThemeInItsPlace() {
+      const QDir folder(userThemesFolder());
+      QVERIFY2(QStandardPaths::isTestModeEnabled() || folder.path().startsWith(QDir::tempPath()), qPrintable(folder.path()));
+      auto tidy = qScopeGuard(freshThemesFolder);
+      freshThemesFolder();
+      auto indexOf = [](const QString &token) {
+          const QList<ThemeChoice> choices = themeChoices();
+          for (int i = 0; i < choices.size(); ++i)
+              if (choices.at(i).token == token) return i;
+          return -1;
+      };
+      const int place = indexOf("nord");
+      QVERIFY(place >= 3);
+      QCOMPARE(themeChoices().at(place).look.surface, QColor("#2e3440"));
+      const QString ini = folder.filePath("nord/theme.ini");
+      QByteArray edited = bytesOf(ini);
+      QCOMPARE(edited.count("#2e3440"), 1);  // base, and nothing else
+      edited.replace("#2e3440", "#123456");
+      QVERIFY(putBytes(ini, edited));
+      reloadThemes();
+      QCOMPARE(themeProblems(), QStringList());
+      QCOMPARE(themeUpdates(), QStringList());
+      QCOMPARE(indexOf("nord"), place);
+      const ThemeChoice nord = themeChoices().at(place);
+      QCOMPARE(nord.look.surface, QColor("#123456"));
+      QVERIFY(!nord.own);
+      QCOMPARE(themeChoices().size(), 20);
+      QVERIFY(bytesOf(ini) == edited);
+      QCOMPARE(shippedRecord().value("nord"), themeFolderDigest(":/themes/nord"));
+  }
+  void deletingAShippedThemesFolderGivesTheOriginalBack() {
+      const QDir folder(userThemesFolder());
+      QVERIFY2(QStandardPaths::isTestModeEnabled() || folder.path().startsWith(QDir::tempPath()), qPrintable(folder.path()));
+      auto tidy = qScopeGuard(freshThemesFolder);
+      freshThemesFolder();
+      // Tidewater, for a picture as well as theme.ini; its file edited first, so what
+      // comes back is the original and not what was there.
+      QVERIFY(putBytes(folder.filePath("tidewater/theme.ini"), "[colours]\nbase = #000000\n"));
+      QVERIFY(QFile::remove(folder.filePath("tidewater/soundings.png")));
+      reloadThemes();
+      QVERIFY(QDir(folder.filePath("tidewater")).removeRecursively());
+      reloadThemes();
+      QCOMPARE(QDir(folder.filePath("tidewater")).entryList(QDir::Files, QDir::Name), (QStringList{"soundings.png", "theme.ini"}));
+      for (const char *file : {"soundings.png", "theme.ini"})
+          QVERIFY2(bytesOf(folder.filePath("tidewater/") + file) == bytesOf(QString(":/themes/tidewater/") + file), file);
+      QCOMPARE(themeProblems(), QStringList());
+      QVERIFY(isTheme("tidewater"));
+      QCOMPARE(themeBackdrops("tidewater").size(), 1);
+  }
+  void anUntouchedOlderCopyOfAShippedThemeIsBroughtUpToDate() {
+      // A copy as an older Leyline wrote it: its folder digests to its line in the record,
+      // and this Leyline's original is something else.
+      const QDir folder(userThemesFolder());
+      QVERIFY2(QStandardPaths::isTestModeEnabled() || folder.path().startsWith(QDir::tempPath()), qPrintable(folder.path()));
+      auto tidy = qScopeGuard(freshThemesFolder);
+      freshThemesFolder();
+      const QByteArray original = bytesOf(":/themes/nord/theme.ini");
+      QVERIFY(putBytes(folder.filePath("nord/theme.ini"), original + "; as an older Leyline had it\n"));
+      QVERIFY(solid(40, 60, QColor(30, 60, 90)).save(folder.filePath("nord/old.png")));  // a picture the original no longer has
+      QVERIFY(putBytes(folder.filePath("nord/notes.txt"), "mine\n"));  // not part of a theme
+      const QString older = themeFolderDigest(folder.filePath("nord"));
+      QVERIFY(!older.isEmpty() && older != themeFolderDigest(":/themes/nord"));
+      QVERIFY(setShippedRecord("nord", older));
+      reloadThemes();
+      QVERIFY(bytesOf(folder.filePath("nord/theme.ini")) == original);
+      QVERIFY(!QFile::exists(folder.filePath("nord/old.png")));
+      QVERIFY(bytesOf(folder.filePath("nord/notes.txt")) == "mine\n");
+      QCOMPARE(QDir(folder.filePath("nord")).entryList(QDir::Files, QDir::Name), (QStringList{"notes.txt", "theme.ini"}));
+      QCOMPARE(shippedRecord().value("nord"), themeFolderDigest(":/themes/nord"));
+      QCOMPARE(themeUpdates(), QStringList());
+      QCOMPARE(themeProblems(), QStringList());
+  }
+  void anEditedCopyOfAShippedThemeIsLeftAloneAndTheNewerOneNoted() {
+      // The user's edit, and a record line that is neither the folder nor this Leyline's
+      // original: the original has moved on since the folder was written.
+      const QDir folder(userThemesFolder());
+      QVERIFY2(QStandardPaths::isTestModeEnabled() || folder.path().startsWith(QDir::tempPath()), qPrintable(folder.path()));
+      auto tidy = qScopeGuard(freshThemesFolder);
+      freshThemesFolder();
+      const QString ini = folder.filePath("nord/theme.ini");
+      QByteArray edited = bytesOf(ini);
+      edited.replace("#2e3440", "#123456");
+      edited += "; mine\n";
+      QVERIFY(putBytes(ini, edited));
+      QVERIFY(QFile::copy(":/themes/tidewater/soundings.png", folder.filePath("nord/soundings.png")));
+      const QString zeros(64, '0');
+      QVERIFY(setShippedRecord("nord", zeros));
+      const QStringList before = QDir(folder.filePath("nord")).entryList(QDir::Files, QDir::Name);
+      for (int round = 0; round < 2; ++round) {
+          reloadThemes();
+          QVERIFY(bytesOf(ini) == edited);
+          QCOMPARE(QDir(folder.filePath("nord")).entryList(QDir::Files, QDir::Name), before);
+          QCOMPARE(shippedRecord().value("nord"), zeros);
+          const QStringList updates = themeUpdates();
+          QCOMPARE(updates.size(), 1);
+          QVERIFY2(updates.first().startsWith("nord: "), qPrintable(updates.first()));
+          QCOMPARE(themeProblems(), QStringList());
+      }
+      // Still the user's theme in the meantime, and the Theme tab says a newer one is there.
+      QVERIFY(isTheme("nord"));
+      Settings settings;
+      settings.theme = "nord";
+      OptionsDialog dialog(settings);
+      auto *notes = dialog.findChild<QLabel *>("themeNotes");
+      QVERIFY(notes && !notes->isHidden());
+      QVERIFY2(notes->text().contains(themeUpdates().first()), qPrintable(notes->text()));
+  }
+  void withNoRecordAChangedShippedThemeIsLeftAloneAndRecordedAsCurrent() {
+      const QDir folder(userThemesFolder());
+      QVERIFY2(QStandardPaths::isTestModeEnabled() || folder.path().startsWith(QDir::tempPath()), qPrintable(folder.path()));
+      auto tidy = qScopeGuard(freshThemesFolder);
+      freshThemesFolder();
+      const QString ini = folder.filePath("nord/theme.ini");
+      const QByteArray edited = bytesOf(ini) + "; mine\n";
+      QVERIFY(putBytes(ini, edited));
+      QVERIFY(QFile::remove(folder.filePath(".shipped")));
+      reloadThemes();
+      QVERIFY(bytesOf(ini) == edited);
+      QCOMPARE(themeUpdates(), QStringList());
+      QCOMPARE(themeProblems(), QStringList());
+      const QMap<QString, QString> record = shippedRecord();
+      QCOMPARE(record.keys(), QDir(":/themes").entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name));
+      for (auto it = record.cbegin(); it != record.cend(); ++it) QCOMPARE(it.value(), themeFolderDigest(":/themes/" + it.key()));
+  }
+  void aBrokenEditOfAShippedThemeIsReportedAndNotOfferedUntilFixed() {
+      const QDir folder(userThemesFolder());
+      QVERIFY2(QStandardPaths::isTestModeEnabled() || folder.path().startsWith(QDir::tempPath()), qPrintable(folder.path()));
+      auto tidy = qScopeGuard(freshThemesFolder);
+      freshThemesFolder();
+      const QString ini = folder.filePath("nord/theme.ini");
+      const QByteArray original = bytesOf(ini);
+      QString text = QString::fromUtf8(original);
+      const QRegularExpression tagLine("^tag\\s*=.*$", QRegularExpression::MultilineOption);
+      QCOMPARE(text.count(tagLine), 1);
+      text.replace(tagLine, "tag = pink");
+      QVERIFY(putBytes(ini, text.toUtf8()));
+      reloadThemes();
+      const QStringList problems = themeProblems();
+      QCOMPARE(problems.size(), 1);
+      QVERIFY2(problems.first().startsWith("nord: ") && problems.first().contains("tag = pink"), qPrintable(problems.first()));
+      QVERIFY(!isTheme("nord"));
+      QCOMPARE(themeChoices().size(), 19);
+      QCOMPARE(themeUpdates(), QStringList());
+      QVERIFY(putBytes(ini, original));
+      reloadThemes();
+      QCOMPARE(themeProblems(), QStringList());
+      QVERIFY(isTheme("nord"));
+      QCOMPARE(themeChoices().size(), 20);
+  }
+  void aThemeInTheUsersFolderIsOfferedAppliedAndReportedWhenWrong() {
+      const QDir folder(userThemesFolder());
+      QVERIFY2(QStandardPaths::isTestModeEnabled() || folder.path().startsWith(QDir::tempPath()), qPrintable(folder.path()));  // never the real one
+      auto tidy = qScopeGuard([&] {
+          QDir(folder.path()).removeRecursively();
+          reloadThemes();
+      });
+      auto put = [&](const QString &name, const QString &text) {
+          QFile file(folder.filePath(name + "/theme.ini"));
+          return folder.mkpath(name) && file.open(QIODevice::WriteOnly) && file.write(text.toUtf8()) == text.toUtf8().size();
+      };
+      const QString four = "[colours]\nwindow = #241f2e\nbase = #1b1723\ntext = #e7e0f0\naccent = #7d5bd0\n";
+      QVERIFY(put("plum", "name = Plum\n" + four + "[art]\nforest = Forest\n"));
+      QImage picture(300, 400, QImage::Format_ARGB32);
+      picture.fill(QColor(20, 90, 40));
+      QVERIFY(picture.save(folder.filePath("plum/forest.png")));
+      QVERIFY(put("apricot", four));               // no name of its own: the folder's
+      QVERIFY(put("broken", four + "tag = pink\n"));
+      QVERIFY(put("dark", four));                  // a built-in palette's name
+      QVERIFY(put("Shouting", four));
+      QVERIFY(folder.mkpath("hollow"));
+      // The bevel sheet's inks are face, ink, hi, shadow, field, sel and track (qt/sheets/bevel.qss).
+      QVERIFY(put("glassy", four + "[chrome]\nsheet = bevel\n[inks]\nface = #d4d0c8\nhi = #ffffff\nshadow = #808080\nfield = #ffffff\nsel = #0a246a\n"));
+      QVERIFY(put("lost-art", four + "[art]\nsea = Sea\n"));
+      QVERIFY(put("no-sheet", four + "[chrome]\nsheet = velvet\n"));
+      QVERIFY(put("stray-inks", four + "[inks]\nface = #d4d0c8\n"));
+      reloadThemes();
+      QStringList problems = themeProblems();
+      problems.sort();
+      QCOMPARE(problems, (QStringList{"Shouting: name a theme's folder in lower-case letters, digits and hyphens",
+                                      "broken: line 6: tag = pink is not a colour; write it as #rrggbb",
+                                      "dark: Leyline has a theme of this name; rename the folder",
+                                      "glassy: the bevel sheet also needs these in [inks]: ink, track",
+                                      "hollow: there is no theme.ini in the folder",
+                                      "lost-art: sea.png is not in the folder, or is not a picture",
+                                      "no-sheet: velvet is not a sheet; they are gloss, soft and bevel",
+                                      "stray-inks: [inks] colours a sheet, and [chrome] names none"}));
+      // The user's own come after the shipped ones, by title: apricot (its folder's name), then Plum.
+      const QList<ThemeChoice> choices = themeChoices();
+      QCOMPARE(choices.size(), 22);
+      QCOMPARE(choices.at(20).token + "|" + choices.at(20).title + "|" + choices.at(21).token + "|" + choices.at(21).title, QString("apricot|apricot|plum|Plum"));
+      QVERIFY(choices.at(20).own && choices.at(21).own && !choices.at(19).own && !choices.at(0).own);
+      QVERIFY(isTheme("plum") && isTheme("apricot"));
+      for (const char *refused : {"broken", "Shouting", "hollow", "glassy", "lost-art", "no-sheet", "stray-inks"}) QVERIFY2(!isTheme(refused), refused);
+      QCOMPARE(std::count_if(choices.cbegin(), choices.cend(), [](const ThemeChoice &c) { return c.token == "dark"; }), 1);  // still the palette's
+      // Applied like any theme. What its file leaves out is mixed: with no heading colour, headings take the text's.
+      const QPalette before = qApp->palette();
+      const QString style = qApp->style()->name();
+      auto restore = qScopeGuard([&] { applyTheme("system", before, style); });
+      applyTheme("plum", before, style);
+      const Theme look = themeFromPalette();
+      QCOMPARE(look.scheme, QString("plum"));
+      QCOMPARE(look.surface, QColor("#1b1723"));
+      QCOMPARE(look.accent, QColor("#7d5bd0"));
+      QCOMPARE(look.heading, QColor("#e7e0f0"));
+      QVERIFY(look.link.isValid() && look.link != look.accent && look.tag.isValid() && look.bullet.isValid());
+      QVERIFY(!look.glossy && !look.square && qApp->styleSheet().isEmpty());
+      // Its picture is offered, and shown whichever picture the setting last named under another theme.
+      QVERIFY(themeBackdrops("plum") == (QList<BackdropChoice>{{"forest", "Forest"}}));
+      QCOMPARE(backdropInUse("plum", "leylines"), QString("forest"));
+      QCOMPARE(backdropInUse("plum", "forest"), QString("forest"));
+      QCOMPARE(backdropInUse("plum", "none"), QString("none"));
+      QCOMPARE(backdropInUse("apricot", "leylines"), QString("none"));
+      QCOMPARE(backdropInUse("aero", "bubbles"), QString("bubbles"));
+      QCOMPARE(backdropInUse("aero", "forest"), QString("leylines"));
+      qunsetenv("LEYLINE_SIDEBAR_ART");
+      QCOMPARE(backdropArt("plum", "leylines").size(), QSize(300, 400));
+      QVERIFY(backdropArt("plum", "none").isNull());
+      // In a window the sidebar paints it fitted to its width, whatever the picture's own:
+      // this one is 300 wide where the shipped ones are 500, and still reaches the right
+      // edge, where no wash lies over it (the wash is gone by 80% of the width).
+      QTemporaryDir graph;
+      QVERIFY(QDir().mkpath(graph.filePath("pages")));
+      Engine engine;
+      QString error;
+      QVERIFY2(engine.open(graph.path(), &error), qPrintable(error));
+      {
+          Window window(engine, look, Settings{});
+          window.resize(1100, 700);
+          window.show();
+          QVERIFY(QTest::qWaitForWindowExposed(&window));
+          auto *sidebar = dynamic_cast<Sidebar *>(window.findChild<QWidget *>("pageSidebar"));
+          QVERIFY(sidebar && sidebar->isVisible() && sidebar->hasBackdrop());
+          QImage painted(sidebar->size(), QImage::Format_ARGB32);
+          painted.fill(Qt::black);
+          sidebar->render(&painted, QPoint(), QRegion(), QWidget::RenderFlags());  // the sidebar's own painting, without its children
+          QCOMPARE(painted.pixelColor(sidebar->width() - 3, 12), QColor(20, 90, 40));
+      }
+      // Gone from the folder, gone from the picker.
+      QVERIFY(QDir(folder.filePath("plum")).removeRecursively());
+      reloadThemes();
+      QVERIFY(!isTheme("plum"));
+      QCOMPARE(themeChoices().size(), 21);
+      QVERIFY(themeFromPalette().scheme.isEmpty());
+  }
+  void copyingAThemeMakesAFolderThatReadsBackAsTheSameTheme() {
+      const QDir folder(userThemesFolder());
+      QVERIFY2(QStandardPaths::isTestModeEnabled() || folder.path().startsWith(QDir::tempPath()), qPrintable(folder.path()));
+      const QPalette before = qApp->palette();
+      const QString style = qApp->style()->name();
+      auto tidy = qScopeGuard([&] {
+          applyTheme("system", before, style);
+          QDir(folder.path()).removeRecursively();
+          reloadThemes();
+      });
+      auto textOf = [](const QString &path) {
+          QFile file(path);
+          return file.open(QIODevice::ReadOnly) ? QString::fromUtf8(file.readAll()) : QString();
+      };
+      QString error;
+      const QString made = copyTheme("aero-dark", &error);
+      QVERIFY2(!made.isEmpty(), qPrintable(error));
+      QCOMPARE(QDir(made).dirName(), QString("aero-dark-copy"));
+      QCOMPARE(QDir(made).entryList(QDir::Files, QDir::Name), (QStringList{"aurora.png", "bubbles.png", "glass-depths.png", "horizon.png", "leylines.png", "theme.ini", "zeal.png"}));
+      QVERIFY(QFileInfo(made + "/bubbles.png").isWritable());  // a copy out of the program itself comes read-only
+      const QString text = textOf(made + "/theme.ini");
+      QVERIFY2(text.startsWith("; A Leyline theme."), qPrintable(text.left(80)));
+      QVERIFY(text.contains("\nname = Aero Dark copy\n"));
+      reloadThemes();
+      QCOMPARE(themeProblems(), QStringList());
+      // The copy is the same theme under another name: its colours, its sheet, its pictures.
+      const QList<ThemeChoice> choices = themeChoices();
+      auto named = [&](const QString &token) { return *std::find_if(choices.cbegin(), choices.cend(), [&](const ThemeChoice &c) { return c.token == token; }); };
+      QCOMPARE(choices.size(), 21);
+      const ThemeChoice original = named("aero-dark"), copy = named("aero-dark-copy");
+      QCOMPARE(copy.title, QString("Aero Dark copy"));
+      QVERIFY(copy.own && !original.own);
+      QCOMPARE(copy.window, original.window);
+      QCOMPARE(copy.windowTop, original.windowTop);
+      QVERIFY(copy.windowTop != copy.window);  // back0, an ink, came along
+      for (QColor Theme::*field : {&Theme::surface, &Theme::text, &Theme::heading, &Theme::link, &Theme::tag, &Theme::bullet, &Theme::accent,
+                                   &Theme::goldEdge, &Theme::paneB, &Theme::newPageInk, &Theme::muted, &Theme::markText})
+          QCOMPARE(copy.look.*field, original.look.*field);
+      QVERIFY(copy.look.glossy && !copy.look.square);
+      applyTheme("aero-dark", before, style);
+      const QString sheet = qApp->styleSheet();
+      QVERIFY(sheet.contains("QTabBar#pageTabs") && !sheet.contains('@'));
+      applyTheme("aero-dark-copy", before, style);
+      QCOMPARE(qApp->styleSheet(), sheet);
+      QVERIFY(themeBackdrops("aero-dark-copy") == themeBackdrops("aero-dark"));
+      qunsetenv("LEYLINE_SIDEBAR_ART");
+      QVERIFY(backdropArt("aero-dark-copy", "bubbles") == backdropArt("aero-dark", "bubbles"));
+      // A second copy gets a folder of its own.
+      QCOMPARE(QDir(copyTheme("aero-dark", &error)).dirName(), QString("aero-dark-copy-2"));
+      // Dark is no folder: its copy is the built-in dark palette's four colours and
+      // nothing else, and the desktop's own theme copies as dark does.
+      const QString dark = copyTheme("dark", &error);
+      QCOMPARE(QDir(dark).dirName(), QString("dark-copy"));
+      const QString darkText = textOf(dark + "/theme.ini");
+      QVERIFY2(darkText.contains("\nname = Dark copy\n\n[colours]\nwindow  = #2b2b2b\nbase    = #1e1e1e\ntext    = #e6e6e6\naccent  = #3c8ce6\n"), qPrintable(darkText));
+      QVERIFY(!darkText.contains("\nheading") && !darkText.contains("\n[chrome]") && !darkText.contains("\n[art]"));  // the notes name them, as notes
+      QCOMPARE(QDir(copyTheme("system", &error)).dirName(), QString("dark-copy-2"));
+      QVERIFY(textOf(copyTheme("light", &error) + "/theme.ini").contains("\nbase    = #ffffff\n"));
+      reloadThemes();
+      QCOMPARE(themeProblems(), QStringList());
+      QCOMPARE(themeChoices().size(), 20 + 5);
+  }
+  void theThemeTabCopiesReloadsAndReportsTheUsersThemes() {
+      const QDir folder(userThemesFolder());
+      QVERIFY2(QStandardPaths::isTestModeEnabled() || folder.path().startsWith(QDir::tempPath()), qPrintable(folder.path()));
+      auto stored = [] { return QSettings(QSettings::IniFormat, QSettings::UserScope, "leyline", "leyline").value("look/theme").toString(); };
+      auto tidy = qScopeGuard([&] {
+          QSettings(QSettings::IniFormat, QSettings::UserScope, "leyline", "leyline").remove("look/theme");
+          QDir(folder.path()).removeRecursively();
+          reloadThemes();
+      });
+      auto put = [&](const QString &name, const QString &text) {
+          QFile file(folder.filePath(name + "/theme.ini"));
+          return folder.mkpath(name) && file.open(QIODevice::WriteOnly) && file.write(text.toUtf8()) == text.toUtf8().size();
+      };
+      const QString four = "[colours]\nwindow = #241f2e\nbase = #1b1723\ntext = #e7e0f0\naccent = #7d5bd0\n";
+      QVERIFY(put("broken", four + "tag = pink\n"));
+      reloadThemes();
+      QTemporaryDir graph;
+      QVERIFY(QDir().mkpath(graph.filePath("pages")));
+      Engine engine;
+      QString error;
+      QVERIFY2(engine.open(graph.path(), &error), qPrintable(error));
+      Window window(engine, themeFromPalette(), Settings{});
+      window.show();
+      QSignalSpy changed(&window, &Window::themeChanged);
+      // The dialog the window has open now; closing one deletes it, so each is asked for anew.
+      auto reopened = [&]() -> OptionsDialog * {
+          if (auto *old = window.findChild<OptionsDialog *>("options")) {
+              old->close();
+              QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+          }
+          window.openOptions();
+          return window.findChild<OptionsDialog *>("options");
+      };
+      OptionsDialog *dialog = reopened();
+      QVERIFY(dialog);
+      // A folder that is no theme is named, with what is wrong in it.
+      auto *notes = dialog->findChild<QLabel *>("themeNotes");
+      QVERIFY(notes && !notes->isHidden());
+      QCOMPARE(notes->text(), QString("Can't use these folders as themes:\nbroken: line 6: tag = pink is not a colour; write it as #rrggbb"));
+      // The pictures give the note its height: they scroll, and the dialog is no taller for it.
+      auto *scroll = dialog->findChild<QScrollArea *>("themeSwatches");
+      QVERIFY(scroll);
+      QVERIFY(scroll->height() < scroll->widget()->sizeHint().height());
+      dialog->show();
+      QVERIFY2(dialog->height() <= 700, qPrintable(QString::number(dialog->height())));
+      // Copy this theme: a folder, and the copy becomes the theme.
+      QCOMPARE(dialog->findChild<QPushButton *>("copyTheme")->text(), QString("Copy this theme"));
+      dialog->findChild<QPushButton *>("copyTheme")->click();
+      QCOMPARE(changed.count(), 1);
+      QCOMPARE(changed.at(0).at(0).toString(), QString("dark-copy"));
+      QCOMPARE(stored(), QString("dark-copy"));
+      QVERIFY(QFile::exists(folder.filePath("dark-copy/theme.ini")));
+      // The dialog that comes back says where the copy is, once, and shows it chosen.
+      dialog = reopened();
+      notes = dialog->findChild<QLabel *>("themeNotes");
+      QVERIFY2(notes->text().startsWith("Copied to " + QDir::toNativeSeparators(folder.filePath("dark-copy")) + ". Edit theme.ini there, then click Reload themes.\n"),
+               qPrintable(notes->text()));
+      QVERIFY(dialog->findChild<QAbstractButton *>("theme-dark-copy")->isChecked());
+      QCOMPARE(dialog->findChild<QAbstractButton *>("theme-dark-copy")->text(), QString("Dark copy"));
+      // The twenty-first picture is below the four visible rows. Scroll to the copy.
+      dialog->findChild<QTabWidget *>("optionTabs")->setCurrentIndex(1);
+      dialog->show();
+      QTRY_VERIFY(!dialog->findChild<QAbstractButton *>("theme-dark-copy")->visibleRegion().isEmpty());
+      QVERIFY(dialog->findChild<QAbstractButton *>("theme-dark")->visibleRegion().isEmpty());
+      if (const QString keep = qEnvironmentVariable("LEYLINE_TEST_ARTIFACT_DIR"); !keep.isEmpty()) dialog->grab().save(QDir(keep).filePath("theme-tab-copied.png"));
+      dialog = reopened();
+      QVERIFY(!dialog->findChild<QLabel *>("themeNotes")->text().contains("Copied to"));
+      // Its file edited into something hard to read: Reload applies it again, and the tab says what is hard.
+      QVERIFY(put("dark-copy", "name = Dim\n[colours]\nwindow = #ffffff\nbase = #ffffff\ntext = #777777\naccent = #000000\n"));
+      dialog->findChild<QPushButton *>("reloadThemes")->click();
+      QCOMPARE(changed.count(), 2);
+      QCOMPARE(changed.at(1).at(0).toString(), QString("dark-copy"));
+      dialog = reopened();
+      QVERIFY2(dialog->findChild<QLabel *>("themeNotes")->text().contains("Hard to read in this theme:\ntext on the page "), qPrintable(dialog->findChild<QLabel *>("themeNotes")->text()));
+      QCOMPARE(dialog->findChild<QAbstractButton *>("theme-dark-copy")->text(), QString("Dim"));
+      // Its folder gone: Reload falls back to dark, as a change of theme like any other.
+      QVERIFY(QDir(folder.filePath("dark-copy")).removeRecursively());
+      dialog->findChild<QPushButton *>("reloadThemes")->click();
+      QCOMPARE(changed.count(), 3);
+      QCOMPARE(changed.at(2).at(0).toString(), QString("dark"));
+      QCOMPARE(stored(), QString("dark"));
+      // Thirty-one themes: the pictures scroll and the dialog is no taller than before.
+      for (int i = 1; i <= 11; ++i) QVERIFY(put(QString("extra-%1").arg(i, 2, 10, QChar('0')), four));
+      reloadThemes();
+      QCOMPARE(themeChoices().size(), 31);
+      dialog = reopened();
+      scroll = dialog->findChild<QScrollArea *>("themeSwatches");
+      QVERIFY(scroll->height() < scroll->widget()->sizeHint().height());
+      QVERIFY(dialog->findChild<QAbstractButton *>("theme-extra-11"));
+      dialog->findChild<QTabWidget *>("optionTabs")->setCurrentIndex(1);
+      dialog->show();
+      QCoreApplication::processEvents();
+      if (const QString keep = qEnvironmentVariable("LEYLINE_TEST_ARTIFACT_DIR"); !keep.isEmpty()) dialog->grab().save(QDir(keep).filePath("theme-tab-thirty.png"));
+      QVERIFY2(dialog->height() <= 700, qPrintable(QString::number(dialog->height())));
+  }
+  void aSheetThemeFillsItsSheetBuildsAWindowAndLeavesNothingBehind() {
+      QTemporaryDir graph;
+      QVERIFY(QDir().mkpath(graph.filePath("pages")));
+      Engine engine;
+      QString error;
+      QVERIFY2(engine.open(graph.path(), &error), qPrintable(error));
+      const QPalette before = qApp->palette();
+      const QString style = qApp->style()->name();
+      auto restore = qScopeGuard([&] { applyTheme("system", before, style); });
+      QVERIFY(qApp->styleSheet().isEmpty());
+      // The gel themes paint bullets as orbs; the bevelled ones draw their chips square.
+      struct Sheeted { const char *token; bool orbs, square; };
+      for (const auto &[token, orbs, square] : {Sheeted{"aero", true, false}, {"aero-dark", true, false}, {"luna", true, false},
+                                               {"noir", true, false}, {"classic", false, true}, {"classic-night", false, true}}) {
+          applyTheme(token, before, style);
+          const QString sheet = qApp->styleSheet();
+          QVERIFY2(sheet.contains("QTabBar#pageTabs"), token);
+          // Every @ink@ of the template has a value: a name missing from a scheme's table
+          // would stay in the sheet, and Qt drops such a rule without a word.
+          QVERIFY2(!sheet.contains('@'), qPrintable(sheet.mid(qMax(0, sheet.indexOf('@') - 40), 90)));
+          QCOMPARE(themeFromPalette().glossy, orbs);
+          QCOMPARE(themeFromPalette().square, square);
+          // A style sheet polishes each widget as it is made, so the window's event filter
+          // runs before the window is complete; it is built and shown here to prove it can.
+          Window window(engine, themeFromPalette(), Settings{});
+          window.show();
+          QVERIFY(QTest::qWaitForWindowExposed(&window));
+          QVERIFY(window.findChild<QListWidget *>("pageIndex"));
+      }
+      applyTheme("night-sky", before, style);
+      QVERIFY(qApp->styleSheet().isEmpty());
+      QVERIFY(!themeFromPalette().glossy && !themeFromPalette().square);
+      QCOMPARE(themeFromPalette().surface, QColor("#0a0c1d"));
+      applyTheme("dark", before, style);
+      QVERIFY(themeFromPalette().surface != QColor("#0a0c1d"));
+  }
+  void sidebarButtonsGoTranslucentOverArtOnlyForASheetlessTheme() {
+      // A theme with no style sheet draws opaque buttons that would block the picture, so
+      // while it shows art its sidebar chrome buttons are given a translucent face (asked
+      // 2026-12-13). A theme with a sheet styles its own buttons and is left alone; with no
+      // picture nothing is added.
+      qunsetenv("LEYLINE_SIDEBAR_ART");
+      QTemporaryDir graph;
+      QVERIFY(QDir().mkpath(graph.filePath("pages")));
+      QFile page(graph.filePath("pages/Alpha.md"));
+      QVERIFY(page.open(QIODevice::WriteOnly) && page.write("- one\n") > 0);
+      page.close();
+      Engine engine;
+      QString error;
+      QVERIFY2(engine.open(graph.path(), &error), qPrintable(error));
+      const QPalette before = qApp->palette();
+      const QString style = qApp->style()->name();
+      auto restore = qScopeGuard([&] { applyTheme("system", before, style); });
+      const QString buttonRule = "QPushButton[checkable=\"false\"]";
+
+      // Dusk (no sheet) showing its Sunset: the chrome buttons get a translucent face.
+      applyTheme("dusk", before, style);
+      QVERIFY(!themeFromPalette().hasSheet);
+      Settings sunset;
+      sunset.backdrop = "sunset";
+      Window dusk(engine, themeFromPalette(), sunset);
+      dusk.show();
+      QVERIFY(QTest::qWaitForWindowExposed(&dusk));
+      auto *duskBar = dynamic_cast<Sidebar *>(dusk.findChild<QWidget *>("pageSidebar"));
+      QVERIFY(duskBar && duskBar->hasBackdrop());
+      QVERIFY2(duskBar->styleSheet().contains(buttonRule) && duskBar->styleSheet().contains("border: 1px solid"),
+               qPrintable(duskBar->styleSheet()));
+      // With the picture turned off, the translucent rule is gone (the buttons are opaque again).
+      Settings off = sunset;
+      off.backdrop = "none";
+      dusk.applySettings(off);
+      QVERIFY(!duskBar->hasBackdrop());
+      QVERIFY2(!duskBar->styleSheet().contains(buttonRule), qPrintable(duskBar->styleSheet()));
+
+      // Aero Dark (a sheet) over art styles its own buttons: no translucent rule is added.
+      applyTheme("aero-dark", before, style);
+      QVERIFY(themeFromPalette().hasSheet);
+      Settings glass;
+      glass.backdrop = "glass-depths";
+      Window aero(engine, themeFromPalette(), glass);
+      aero.show();
+      QVERIFY(QTest::qWaitForWindowExposed(&aero));
+      auto *aeroBar = dynamic_cast<Sidebar *>(aero.findChild<QWidget *>("pageSidebar"));
+      QVERIFY(aeroBar && aeroBar->hasBackdrop());
+      QVERIFY2(!aeroBar->styleSheet().contains(buttonRule), qPrintable(aeroBar->styleSheet()));
+  }
+  void nebulaPicturesLoopUnderTheirOwnThemesAndKeepSunsetFirst() {
+      qunsetenv("LEYLINE_SIDEBAR_ART");
+      QVERIFY(themeBackdrops("noir") == (QList<BackdropChoice>{{"nebula", "Nebula"}}));
+      QVERIFY(themeBackdrops("candlelight") == (QList<BackdropChoice>{{"cinder", "Cinder"}}));
+      QVERIFY(themeBackdrops("dusk") == (QList<BackdropChoice>{{"sunset", "Sunset"}, {"veil", "Veil"}}));
+      QCOMPARE(backdropInUse("dusk", "bubbles"), QString("sunset"));
+      QCOMPARE(backdropInUse("noir", "bubbles"), QString("nebula"));
+      QCOMPARE(backdropInUse("candlelight", "bubbles"), QString("cinder"));
+      for (auto [theme, name] : {std::pair{"noir", "nebula"}, {"dusk", "veil"}, {"candlelight", "cinder"}}) {
+          QVERIFY(backdropArt(theme, "none").isNull());
+          const QImage still = backdropArt(theme, name);
+          QCOMPARE(still.size(), QSize(250, 800));
+          QString problem;
+          const auto motion = backdropMotion(theme, name, &problem);
+          QVERIFY2(problem.isEmpty(), qPrintable(problem));
+          QCOMPARE(motion.plays, 0);
+          QCOMPARE(motion.frames.size(), 180);
+          ApngPlayer player;
+          player.set(still, motion);
+          const auto first = player.picture();
+          for (int i = 0; i < 180; ++i) {
+              QCOMPARE(player.wait(), 50);
+              QVERIFY(!player.step().isEmpty());
+              if (i == 44) QVERIFY(player.picture() != first);
+          }
+          QCOMPARE(player.picture(), first);
+      }
+  }
+  void aBackdropPaintsTheSidebarWashesTheListsAndOutlinesTheText() {
+      // Art behind the sidebar under the two Aero themes (asked 2026-12-12), with a
+      // full-art card's rule for the text on it: a wash of the page's colour behind,
+      // an outline of that colour around. Aero Dark's page colour is #0a121b = 10, 18, 27.
+      qunsetenv("LEYLINE_SIDEBAR_ART");
+      QStringList offered;
+      for (const BackdropChoice &choice : themeBackdrops("aero-dark")) offered << choice.token + "|" + choice.title;
+      QCOMPARE(offered, (QStringList{"leylines|Ley lines", "bubbles|Bubbles", "aurora|Aurora", "horizon|Horizon", "glass-depths|Glass Depths", "zeal|Zeal"}));
+      QCOMPARE(themeBackdrops("aero").size(), 5);  // leylines, bubbles, aurora, horizon, zeal (0.8.25)
+      // Every backdrop has its picture for each theme that offers it, 500 wide (2x of 250).
+      for (const char *scheme : {"aero", "aero-dark"})
+          for (const BackdropChoice &choice : themeBackdrops(scheme))
+              QVERIFY2(backdropArt(scheme, choice.token).width() == 500, qPrintable(choice.token + " under " + scheme));
+      for (const char *plain : {"", "luna", "classic"}) QVERIFY2(themeBackdrops(plain).isEmpty(), plain);
+      QCOMPARE(backdropArt("aero-dark", "leylines").size(), QSize(500, 1800));
+      QCOMPARE(backdropArt("aero", "leylines").size(), QSize(500, 1800));
+      // Bubbles is painted on a 1:3 picture, so it is twice the height of the 2:3 ones.
+      QCOMPARE(backdropArt("aero-dark", "bubbles").size(), QSize(500, 1500));
+      QCOMPARE(backdropArt("aero", "bubbles").size(), QSize(500, 1500));
+      QVERIFY(backdropArt("aero-dark", "none").isNull());
+      QVERIFY(backdropArt("luna", "leylines").isNull());
+      offered.clear();
+      for (const BackdropChoice &choice : themeBackdrops("amber")) offered << choice.token + "|" + choice.title;
+      QCOMPARE(offered, (QStringList{"plotter|Plotter", "field-station|Field Station"}));
+      QCOMPARE(backdropInUse("amber", "bubbles"), QString("plotter"));
+      QVERIFY(backdropArt("amber", "none").isNull());
+      for (const char *art : {"plotter", "field-station"})
+          QCOMPARE(backdropArt("amber", art).size(), QSize(500, 1500));
+      QVERIFY(!backdropMotion("amber", "plotter").frames.isEmpty());
+      QVERIFY(backdropMotion("amber", "field-station").frames.isEmpty());
+      QCOMPARE(themeBackdrops("night-sky").size(), 3);
+      for (const BackdropChoice &choice : themeBackdrops("night-sky"))
+          QCOMPARE(backdropArt("night-sky", choice.token).width(), 500);
+      QCOMPARE(backdropArt("dusk", "sunset").width(), 500);
+
+      QTemporaryDir graph;
+      QVERIFY(QDir().mkpath(graph.filePath("pages")));
+      QFile page(graph.filePath("pages/Alpha.md"));
+      QVERIFY(page.open(QIODevice::WriteOnly) && page.write("- one\n") > 0);
+      page.close();
+      Engine engine;
+      QString error;
+      QVERIFY2(engine.open(graph.path(), &error), qPrintable(error));
+      const QPalette before = qApp->palette();
+      const QString style = qApp->style()->name();
+      auto restore = qScopeGuard([&] { applyTheme("system", before, style); });
+      applyTheme("aero-dark", before, style);
+      const QColor ground("#0a121b");
+      QCOMPARE(themeFromPalette().scheme, QString("aero-dark"));
+      QCOMPARE(themeFromPalette().surface, ground);
+      Settings settings;  // the defaults: ley lines, a wash of 65
+      QCOMPARE(settings.backdrop + "|" + QString::number(settings.textWash), QString("leylines|65"));
+      Window window(engine, themeFromPalette(), settings);
+      window.resize(1000, 700);
+      window.show();
+      QVERIFY(QTest::qWaitForWindowExposed(&window));
+      auto *sidebar = dynamic_cast<Sidebar *>(window.findChild<QWidget *>("pageSidebar"));
+      QVERIFY(sidebar);
+      // Two places in the sidebar's own picture. The corner, inside the layout's margin
+      // where no child sits and the art is empty: only the wash is there. And the topmost
+      // point of the main line, a white dot at (205, 20) of the 250-wide drawing, beyond
+      // the wash's reach (it is gone at 80% of the width).
+      // Rendered without the window's background, onto nothing, so alpha is the sidebar's own.
+      const auto shot = [&] {
+          QImage image(sidebar->size(), QImage::Format_ARGB32_Premultiplied);
+          image.fill(Qt::transparent);
+          sidebar->render(&image, QPoint(), QRegion(), QWidget::DrawChildren);
+          return image.convertToFormat(QImage::Format_ARGB32);
+      };
+      const auto corner = [&] { return shot().pixelColor(4, 4); };
+      const auto dot = [&] {
+          const double scale = qMax(sidebar->width(), 250) / 250.0;
+          return shot().pixelColor(qRound(205 * scale), qRound(20 * scale));
+      };
+      const auto near = [](int a, int b) { return qAbs(a - b) <= 2; };
+      QVERIFY(sidebar->hasBackdrop());
+      QVERIFY2(near(corner().alpha(), 166), qPrintable(QString::number(corner().alpha())));  // 65% of 255
+      QVERIFY(near(corner().red(), 10) && near(corner().green(), 18) && near(corner().blue(), 27));
+      QVERIFY2(dot().alpha() == 255 && dot().lightness() > 235, qPrintable(dot().name(QColor::HexArgb)));
+      QVERIFY2(sidebar->styleSheet().contains("rgba(10,18,27,0.65)"), qPrintable(sidebar->styleSheet()));
+      const QStringList outlined{"graphName", "navJournals", "navGraph", "navRecent", "navPinned", "windowStatus"};
+      for (const QString &name : outlined) {
+          auto *effect = dynamic_cast<TextOutline *>(window.findChild<QWidget *>(name)->graphicsEffect());
+          QVERIFY2(effect, qPrintable(name));
+          QCOMPARE(effect->colour(), ground);
+      }
+      auto *rows = dynamic_cast<OutlinedItems *>(window.findChild<QListWidget *>("pageIndex")->itemDelegate());
+      QVERIFY(rows);
+      QCOMPARE(rows->outline(), ground);
+      // The wash is live: at 0 only the art and the outline are left, at 100 the corner is solid.
+      settings.textWash = 0;
+      window.applySettings(settings);
+      QCOMPARE(corner().alpha(), 0);
+      QCOMPARE(dot().alpha(), 255);
+      // A lit row lets the picture through (asked 2026-12-12): its fill is 45% solid,
+      // 115 of 255, and the outline around the row's text adds nothing to the fill.
+      // Looked at with the wash off, at a place in the Journals row that is empty while
+      // the row is unlit, so the fill is all there is.
+      auto *journals = window.findChild<QPushButton *>("navJournals");
+      const QPoint rowAt = journals->mapTo(sidebar, QPoint(0, journals->height() / 2));
+      journals->setChecked(false);
+      int clear = -1;
+      {
+          const QImage unlit = shot();
+          for (int x = journals->width() - 8; x > 60 && clear < 0; --x)
+              if (unlit.pixelColor(rowAt.x() + x, rowAt.y()).alpha() == 0) clear = x;
+      }
+      QVERIFY(clear > 0);
+      const auto litFill = [&] { return shot().pixelColor(rowAt.x() + clear, rowAt.y()).alpha(); };
+      journals->setChecked(true);
+      QVERIFY2(near(litFill(), 115), qPrintable(QString::number(litFill())));
+      QVERIFY2(journals->styleSheet().contains(",0.45)"), qPrintable(journals->styleSheet()));
+      // The same for the selected row of the page list, read the same way: a place in
+      // the row that is empty while nothing is selected is 115 of 255 once it is.
+      auto *pages = window.findChild<QListWidget *>("pageIndex");
+      QVERIFY(pages->count() > 0);
+      pages->clearSelection();
+      pages->setCurrentRow(-1);
+      const QRect rowRect = pages->visualItemRect(pages->item(0));
+      const QPoint listAt = pages->viewport()->mapTo(sidebar, QPoint(0, rowRect.center().y()));
+      int bare = -1;
+      {
+          const QImage unselected = shot();
+          for (int x = rowRect.right() - 8; x > rowRect.left() + 60 && bare < 0; --x)
+              if (unselected.pixelColor(listAt.x() + x, listAt.y()).alpha() == 0) bare = x;
+      }
+      QVERIFY(bare > 0);
+      pages->setCurrentRow(0);
+      const auto selectedFill = [&] { return shot().pixelColor(listAt.x() + bare, listAt.y()).alpha(); };
+      QVERIFY2(near(selectedFill(), 115), qPrintable(QString::number(selectedFill())));
+      QVERIFY2(sidebar->styleSheet().contains("QListWidget::item:selected"), qPrintable(sidebar->styleSheet()));
+      settings.textWash = 100;
+      window.applySettings(settings);
+      QCOMPARE(corner().alpha(), 255);
+      // None: no picture, no wash, no outline, and the lists are the theme's again.
+      settings.backdrop = "none";
+      window.applySettings(settings);
+      QVERIFY(!sidebar->hasBackdrop());
+      QCOMPARE(corner().alpha(), 0);
+      QCOMPARE(dot().alpha(), 0);
+      QVERIFY(sidebar->styleSheet().isEmpty());
+      QCOMPARE(litFill(), 255);  // with no picture to show, a lit row is solid again
+      pages->setCurrentRow(0);        // a settings change refills the list and drops its selection
+      QCOMPARE(selectedFill(), 255);  // the selected row is solid again too
+      QVERIFY(!journals->styleSheet().contains("rgba"));
+      for (const QString &name : outlined) QVERIFY2(!window.findChild<QWidget *>(name)->graphicsEffect(), qPrintable(name));
+      QVERIFY(!rows->outline().isValid());
+      // A theme without art ignores the setting.
+      applyTheme("luna", before, style);
+      Window plain(engine, themeFromPalette(), Settings{});
+      QVERIFY(!dynamic_cast<Sidebar *>(plain.findChild<QWidget *>("pageSidebar"))->hasBackdrop());
+      QVERIFY(!plain.findChild<QWidget *>("navJournals")->graphicsEffect());
+  }
+  void theOutlineIsDrawnAroundALabelsTextAndAListRowsText() {
+      // White text on nothing, outlined in red: red pixels appear, and only with the outline.
+      const auto reds = [](QWidget *widget) {
+          const QImage image = widget->grab().toImage().convertToFormat(QImage::Format_ARGB32);
+          int count = 0;
+          for (int y = 0; y < image.height(); ++y)
+              for (int x = 0; x < image.width(); ++x) {
+                  const QColor c = image.pixelColor(x, y);
+                  if (c.alpha() > 200 && c.red() > 200 && c.green() < 60 && c.blue() < 60) ++count;
+              }
+          return count;
+      };
+      QLabel label("Journals");
+      label.setAttribute(Qt::WA_TranslucentBackground);
+      label.setStyleSheet("color: #ffffff; background: transparent;");
+      label.resize(120, 30);
+      QCOMPARE(reds(&label), 0);
+      label.setGraphicsEffect(new TextOutline(QColor("#ff0000"), &label));
+      QVERIFY2(reds(&label) > 40, qPrintable(QString::number(reds(&label))));
+
+      QListWidget list;
+      list.setStyleSheet("QListWidget { background: #000000; color: #ffffff; }");
+      list.addItems({"Baking", "Sourdough"});
+      auto *rows = new OutlinedItems(&list);
+      list.setItemDelegate(rows);
+      list.resize(160, 60);
+      QCOMPARE(reds(&list), 0);
+      rows->setOutline(QColor("#ff0000"));
+      const int both = reds(&list);
+      QVERIFY2(both > 60, qPrintable(QString::number(both)));
+      // The selected row keeps its outline: over art its bar is see-through, no ground for text.
+      // (Without it the count fell to about half, one row's worth; the bar's own colour
+      // under the outline's soft edge moves the count a little either way.)
+      list.setCurrentRow(1);
+      const int selected = reds(&list);
+      QVERIFY2(selected >= both * 9 / 10, qPrintable(QString("%1 of %2").arg(selected).arg(both)));
+  }
+  void anAnimatedPngIsReadFrameByFrameAndPlayedAsItsFormatSays() {
+      // A picture behind the sidebar may be an animated PNG (asked 2026-12-13). Four
+      // frames on a 4x3 picture, with every expectation below worked by hand.
+      const QColor red(255, 0, 0), green(0, 255, 0), halfBlue(0, 0, 255, 128);
+      const QImage still = solid(4, 3, red);
+      const QList<ApngPart> parts{{still, {0, 0}, 1, 20, 0, 0},
+                                  {solid(2, 2, green), {1, 1}, 9, 0, 2, 1},
+                                  {solid(1, 1, halfBlue), {3, 0}, 0, 1000, 1, 0},
+                                  {solid(2, 1, halfBlue), {0, 0}, 200, 1000, 0, 1}};
+      const QByteArray file = apngOf(still, true, parts, 2);
+      // Any PNG reader shows the still.
+      QCOMPARE(QImage::fromData(file, "PNG").convertToFormat(QImage::Format_RGBA8888), still);
+      QString problem = "unset";
+      const Apng read = readApng(file, &problem);
+      QCOMPARE(problem, QString());
+      QCOMPARE(read.size, QSize(4, 3));
+      QCOMPARE(read.plays, 2);
+      QVERIFY(read.stillIsFirst);
+      // Times: a twentieth of a second; nine over nothing, which the format reads as
+      // hundredths; none at all, held to the floor; a fifth of a second.
+      QStringList frames;
+      for (const ApngFrame &f : read.frames)
+          frames << QString("%1x%2+%3+%4 %5ms after%6 %7").arg(f.rect.width()).arg(f.rect.height()).arg(f.rect.x()).arg(f.rect.y())
+                        .arg(f.ms).arg(int(f.after)).arg(f.over ? "over" : "replace");
+      QCOMPARE(frames, (QStringList{"4x3+0+0 50ms after0 replace", "2x2+1+1 90ms after2 over", "1x1+3+0 30ms after1 replace",
+                                    "2x1+0+0 200ms after0 over"}));
+
+      ApngPlayer player;
+      player.set(QImage::fromData(file, "PNG"), read);
+      // The picture as letters: r red, g green, b the see-through blue, p that blue over
+      // red (127, 0, 128, solid), a dot for nothing.
+      const auto look = [&] {
+          const QImage shown = player.picture().convertToFormat(QImage::Format_ARGB32);
+          QString rows;
+          for (int y = 0; y < 3; ++y) {
+              for (int x = 0; x < 4; ++x) {
+                  const QColor c = shown.pixelColor(x, y);
+                  rows += c.alpha() == 0 ? '.' : c == red ? 'r' : c == green ? 'g' : c == halfBlue ? 'b'
+                        : (c.alpha() == 255 && qAbs(c.red() - 127) <= 1 && c.green() == 0 && qAbs(c.blue() - 128) <= 1) ? 'p' : '?';
+              }
+              if (y < 2) rows += '/';
+          }
+          return rows;
+      };
+      QCOMPARE(look(), QString("rrrr/rrrr/rrrr"));
+      QCOMPARE(player.frame(), 0);
+      QCOMPARE(player.wait(), 50);
+      const QRegion square(1, 1, 2, 2), corner(3, 0, 1, 1), pair(0, 0, 2, 1);
+      for (int play = 0; play < 2; ++play) {
+          // The green square, over the red.
+          QCOMPARE(player.step(), square);
+          QCOMPARE(look(), QString("rrrr/rggr/rggr"));
+          QCOMPARE(player.frame(), 1);
+          QCOMPARE(player.wait(), 90);
+          // It reverts; the blue replaces a red pixel, alpha and all.
+          QCOMPARE(player.step(), square + corner);
+          QCOMPARE(look(), QString("rrrb/rrrr/rrrr"));
+          QCOMPARE(player.wait(), 30);
+          // That pixel is emptied; the blue goes over two red ones.
+          QCOMPARE(player.step(), corner + pair);
+          QCOMPARE(look(), QString("ppr./rrrr/rrrr"));
+          QCOMPARE(player.wait(), play == 0 ? 200 : 0);
+          QCOMPARE(player.moves(), play == 0);
+          if (play == 1) break;
+          // The play is over: what it touched goes back to the still, and nothing else is named.
+          QCOMPARE(player.step(), square + corner + pair);
+          QCOMPARE(look(), QString("rrrr/rrrr/rrrr"));
+          QCOMPARE(player.frame(), 0);
+      }
+      // Two plays were asked for: the last frame stays up.
+      QVERIFY(player.step().isEmpty());
+      QCOMPARE(look(), QString("ppr./rrrr/rrrr"));
+
+      // What is not an animation, and what is one that cannot be played.
+      const auto fault = [](const QByteArray &bytes) {
+          QString why = "unset";
+          const Apng a = readApng(bytes, &why);
+          return a.frames.isEmpty() ? why : QString("%1 frames").arg(a.frames.size());
+      };
+      QCOMPARE(fault(pngOf(still)), QString());
+      QCOMPARE(fault("not a picture"), QString());
+      QCOMPARE(fault(apngOf(still, true, parts.mid(0, 1), 0)), QString());  // one frame is a still
+      QByteArray late = pngOf(still);  // an animation named after the picture data is a still
+      late.insert(late.size() - 12, pngChunk("acTL", big(2) + big(0)));
+      QCOMPARE(fault(late), QString());
+      QCOMPARE(fault(overwritten(file, "acTL", 0, 0, big(5))), QString("it says it has 5 frames and holds 4"));
+      QCOMPARE(fault(overwritten(file, "fcTL", 1, 0, big(7))), QString("the frames are out of order"));
+      QCOMPARE(fault(overwritten(file, "fdAT", 1, 0, big(9))), QString("the frames are out of order"));
+      QCOMPARE(fault(overwritten(file, "fcTL", 1, 12, big(3))), QString("frame 1 lies outside the picture"));
+      QCOMPARE(fault(overwritten(file, "fcTL", 2, 4, big(0))), QString("frame 2 lies outside the picture"));
+      QCOMPARE(fault(overwritten(file, "fcTL", 1, 24, big(3, 1))), QString("frame 1 asks for something the format does not have"));
+      QCOMPARE(fault(file.left(file.size() - 20)), QString("the file is cut short"));
+      QList<ApngPart> small = parts;
+      small[0].image = solid(2, 2, red);
+      QCOMPARE(fault(apngOf(still, true, small, 0)), QString("the first frame is not the whole picture"));
+      // A frame whose data is damaged stops the animation where it is.
+      const Apng damaged = readApng(overwritten(file, "fdAT", 0, 6, "damage!"), &problem);
+      QCOMPARE(damaged.frames.size(), 4);
+      player.set(QImage::fromData(file, "PNG"), damaged);
+      QVERIFY(player.moves());
+      QVERIFY(player.step().isEmpty());
+      QVERIFY(!player.moves());
+      QCOMPARE(look(), QString("rrrr/rrrr/rrrr"));
+  }
+  void anAnimationComposesAsAPlainReadingOfTheFormatAndNamesEveryPixelItChanges() {
+      // Generated animations, played three times round, against the format read plainly:
+      // whole pictures, a play started from nothing, none of the player's shortcuts.
+      // And each step must name every pixel it changed, since only those are repainted.
+      const quint32 seed = qEnvironmentVariableIsSet("LEYLINE_APNG_SEED") ? qEnvironmentVariable("LEYLINE_APNG_SEED").toUInt()
+                                                                           : QRandomGenerator::global()->generate();
+      qInfo("animation seed %u (replay with LEYLINE_APNG_SEED)", seed);
+      QRandomGenerator rng(seed);
+      const QColor inks[] = {QColor(255, 0, 0), QColor(0, 255, 0), QColor(0, 0, 255, 128), QColor(250, 240, 10, 77), QColor(0, 0, 0, 0), QColor(9, 9, 9)};
+      int tidy = 0, putBack = 0, apart = 0;  // the three ways a play ends, each to be met
+      for (int round = 0; round < 300; ++round) {
+          const int w = rng.bounded(3, 13), h = rng.bounded(3, 13), count = rng.bounded(2, 7);
+          const bool first = rng.bounded(3) != 0;         // the still is frame 0
+          const bool reverting = first && rng.bounded(2); // and every later frame takes itself away
+          const QString where = QString("seed %1 round %2 (%3x%4, %5 frames, the still %6)").arg(seed).arg(round).arg(w).arg(h).arg(count)
+                                    .arg(reverting ? "is frame 0 and the rest revert" : first ? "is frame 0" : "is not a frame");
+          const auto picture = [&](int pw, int ph) {
+              QImage image(pw, ph, QImage::Format_RGBA8888);
+              for (int y = 0; y < ph; ++y)
+                  for (int x = 0; x < pw; ++x) image.setPixelColor(x, y, inks[rng.bounded(6)]);
+              return image;
+          };
+          const QImage still = picture(w, h);
+          QList<ApngPart> parts;
+          for (int i = 0; i < count; ++i) {
+              ApngPart p;
+              if (i == 0 && first) {
+                  p.image = still;
+              } else {
+                  const int pw = rng.bounded(1, w + 1), ph = rng.bounded(1, h + 1);
+                  p.image = picture(pw, ph);
+                  p.at = QPoint(rng.bounded(w - pw + 1), rng.bounded(h - ph + 1));
+              }
+              p.over = rng.bounded(40, 200);
+              p.after = reverting ? (i == 0 ? 0 : 2) : rng.bounded(3);
+              p.blend = rng.bounded(2);
+              parts << p;
+          }
+          ++(reverting ? tidy : first ? putBack : apart);
+          const QByteArray file = apngOf(still, first, parts, 0);
+          QString problem;
+          const Apng read = readApng(file, &problem);
+          QVERIFY2(problem.isEmpty() && read.frames.size() == count, qPrintable(where + ": " + problem));
+
+          // The plain reading, in premultiplied colour as the player holds it.
+          QList<QList<double>> wanted;
+          QList<double> canvas(w * h * 4, 0.0);
+          for (int i = 0; i < count; ++i) {
+              const ApngPart &p = parts.at(i);
+              const QList<double> before = canvas;
+              for (int y = 0; y < p.image.height(); ++y)
+                  for (int x = 0; x < p.image.width(); ++x) {
+                      const QColor c = p.image.pixelColor(x, y);
+                      const double a = c.alpha() / 255.0, source[] = {c.red() * a, c.green() * a, c.blue() * a, double(c.alpha())};
+                      double *into = &canvas[((p.at.y() + y) * w + p.at.x() + x) * 4];
+                      for (int k = 0; k < 4; ++k) into[k] = p.blend ? source[k] + into[k] * (1 - a) : source[k];
+                  }
+              wanted << canvas;
+              // Nothing lies under the first frame, so one that reverts is emptied.
+              const int after = i == 0 && p.after == 2 ? 1 : p.after;
+              for (int y = 0; y < p.image.height() && after != 0; ++y)
+                  for (int x = 0; x < p.image.width(); ++x)
+                      for (int k = 0; k < 4; ++k) {
+                          const int at = ((p.at.y() + y) * w + p.at.x() + x) * 4 + k;
+                          canvas[at] = after == 1 ? 0.0 : before.at(at);
+                      }
+          }
+
+          ApngPlayer player;
+          player.set(QImage::fromData(file, "PNG"), read);
+          // A pixel as the player holds it, premultiplied.
+          const auto held = [](const QImage &image, int x, int y) { return reinterpret_cast<const QRgb *>(image.constScanLine(y))[x]; };
+          QImage last = player.picture();
+          int shown = first ? 0 : -1;
+          QList<QImage> firstPlay;
+          for (int steps = first ? 0 : -1; steps < 3 * count - 1; ++steps) {
+              if (steps >= 0 || !first) {
+                  QVERIFY2(player.moves(), qPrintable(where));
+                  const QRegion changed = player.step();
+                  shown = (shown + 1) % count;
+                  const QImage now = player.picture();
+                  for (int y = 0; y < h; ++y)
+                      for (int x = 0; x < w; ++x)
+                          if (held(now, x, y) != held(last, x, y))
+                              QVERIFY2(changed.contains(QPoint(x, y)), qPrintable(QString("%1: frame %2 changed (%3,%4) and did not say so").arg(where).arg(shown).arg(x).arg(y)));
+                  last = now;
+              }
+              QVERIFY2(player.frame() == shown && player.wait() == parts.at(shown).over, qPrintable(where));
+              const QImage now = player.picture();
+              QCOMPARE(now.format(), QImage::Format_ARGB32_Premultiplied);
+              for (int y = 0; y < h; ++y)
+                  for (int x = 0; x < w; ++x) {
+                      const QRgb pm = held(now, x, y);
+                      const double *want = &wanted.at(shown).at((y * w + x) * 4);
+                      const bool same = qAbs(qRed(pm) - want[0]) <= 3 && qAbs(qGreen(pm) - want[1]) <= 3 && qAbs(qBlue(pm) - want[2]) <= 3 && qAbs(qAlpha(pm) - want[3]) <= 3;
+                      QVERIFY2(same, qPrintable(QString("%1: frame %2 at (%3,%4) is %5, wanted %6 %7 %8 %9").arg(where).arg(shown).arg(x).arg(y)
+                                                   .arg(pm, 8, 16, QChar('0')).arg(want[3]).arg(want[0]).arg(want[1]).arg(want[2])));
+                  }
+              // A later play shows what the first did, to the bit.
+              if (firstPlay.size() < count) firstPlay.resize(count);
+              if (firstPlay.at(shown).isNull()) firstPlay[shown] = now;
+              else QVERIFY2(firstPlay.at(shown) == now, qPrintable(QString("%1: frame %2 differs on a later play").arg(where).arg(shown)));
+          }
+      }
+      QVERIFY2(tidy > 20 && putBack > 20 && apart > 20, qPrintable(QString("%1 %2 %3").arg(tidy).arg(putBack).arg(apart)));
+  }
+  void anAnimationFromAnotherEncoderPlaysAsTheFramesItWasMadeFrom() {
+      // Five 16x12 frames, drawn again below, were given to ffmpeg n9.1
+      // (ffmpeg -framerate 10 -i f%d.png -plays 0 -f apng), which chose each frame's
+      // rect and what becomes of it. This is its file.
+      const QByteArray file = QByteArray::fromBase64(
+          "iVBORw0KGgoAAAANSUhEUgAAABAAAAAMCAIAAADkharWAAAACXBIWXMAAAAAAAAAAQCEeRdzAAAAIGNIUk0AAHomAACAhAAA+gAA"
+          "AIDoAAB1MAAA6mAAADqYAAAXcJy6UTwAAAAIYWNUTAAAAAUAAAAAQa1PYAAAABpmY1RMAAAAAAAAABAAAAAMAAAAAAAAAAAAAQAK"
+          "AABi0fmOAAAALUlEQVR4nGMUkdNgIAWwkKSaLA1bKrjgHJ+ObzSwgfYaiHE3ZTYMMg2vH14HAMxvB/WR/rX1AAAAGmZjVEwAAAAB"
+          "AAAAEAAAAAkAAAAAAAAAAwABAAoCAMn71c4AAAAvZmRBVAAAAAJ4nGMUkdNgYGDYUsHFAAM+Hd8YcAMWPHIDqwG/u6lhw6DR8ObR"
+          "DQBj7QfsmtjskQAAABpmY1RMAAAAAwAAAAgAAAAEAAAAAAAAAAMAAQAKAgDCgFKkAAAAHWZkQVQAAAAEeJxjFJHTYICBLRVccDYL"
+          "Aw5AugQAjk4Bnu7j2Y4AAAAaZmNUTAAAAAUAAAAQAAAACQAAAAAAAAADAAEACgIAyad0XQAAAC5mZEFUAAAABnicYxSR02BABVsq"
+          "uOBsn45vaLIsDCSCAdGA6W5q2zCgGt48ugEAKnUH7IammsgAAAAaZmNUTAAAAAcAAAAMAAAABAAAAAAAAAADAAEACgAAGYKcVwAA"
+          "AB9mZEFUAAAACHicYxSR02DABrZUcMHZLFhVoAHqKQIAzEYBnu4NQ0oAAAAASUVORK5CYII=");
+      QString problem;
+      const Apng read = readApng(file, &problem);
+      QCOMPARE(problem, QString());
+      QCOMPARE(read.frames.size(), 5);
+      ApngPlayer player;
+      player.set(QImage::fromData(file, "PNG"), read);
+      for (int play = 0; play < 3; ++play)
+          for (int k = 0; k < 5; ++k) {
+              if (play > 0 || k > 0) player.step();
+              QCOMPARE(player.frame(), k);
+              QCOMPARE(player.wait(), 100);
+              // A square that walks two pixels a frame, and a corner pixel that blinks.
+              QImage want(16, 12, QImage::Format_RGB32);
+              want.fill(QColor(20, 30, 40));
+              for (int y = 3; y <= 6; ++y)
+                  for (int x = 2 * k; x <= 2 * k + 3; ++x) want.setPixelColor(x, y, QColor(200, 150, 50));
+              want.setPixelColor(15, 11, k % 2 ? Qt::black : Qt::white);
+              QVERIFY2(player.picture().convertToFormat(QImage::Format_RGB32) == want, qPrintable(QString("play %1 frame %2").arg(play).arg(k)));
+          }
+  }
+  void aMovingPictureMovesWhileItIsShownAndRepaintsOnlyWhatMoves() {
+      // The sidebar's picture as an animation (asked 2026-12-13): 500x600, with two
+      // small frames far apart that each take themselves away again.
+      const QImage still = solid(500, 600, QColor(10, 10, 10));
+      const QList<ApngPart> parts{{still, {0, 0}, 150, 1000, 0, 0},
+                                  {solid(20, 20, Qt::white), {300, 100}, 150, 1000, 2, 1},
+                                  {solid(30, 10, Qt::white), {100, 400}, 150, 1000, 2, 1}};
+      QTemporaryDir folder;
+      const QString path = folder.filePath("moving.png");
+      QFile art(path);
+      QVERIFY(art.open(QIODevice::WriteOnly) && art.write(apngOf(still, true, parts, 0)) > 0);
+      art.close();
+      qputenv("LEYLINE_SIDEBAR_ART", path.toUtf8());
+      auto unset = qScopeGuard([] { qunsetenv("LEYLINE_SIDEBAR_ART"); });
+      QCOMPARE(backdropMotion("aero-dark", "leylines").frames.size(), 3);
+      QVERIFY(backdropMotion("aero-dark", "none").frames.isEmpty());
+
+      QTemporaryDir graph;
+      QVERIFY(QDir().mkpath(graph.filePath("pages")));
+      QFile page(graph.filePath("pages/Alpha.md"));
+      QVERIFY(page.open(QIODevice::WriteOnly) && page.write("- one\n") > 0);
+      page.close();
+      Engine engine;
+      QString error;
+      QVERIFY2(engine.open(graph.path(), &error), qPrintable(error));
+      const QPalette before = qApp->palette();
+      const QString style = qApp->style()->name();
+      auto restore = qScopeGuard([&] { applyTheme("system", before, style); });
+      applyTheme("aero-dark", before, style);
+      Settings settings;
+      settings.theme = "aero-dark";
+      QVERIFY(settings.artMoves);
+      Window window(engine, themeFromPalette(), settings);
+      window.resize(1000, 700);
+      window.show();
+      window.activateWindow();
+      QVERIFY(QTest::qWaitForWindowActive(&window));
+      auto *sidebar = dynamic_cast<Sidebar *>(window.findChild<QWidget *>("pageSidebar"));
+      QVERIFY(sidebar);
+      QTRY_VERIFY(sidebar->moving());
+      // The filter's blinking caret can share a paint event with a frame.
+      // Keep focus off text inputs while measuring the animation alone.
+      sidebar->setFocus();
+      // It goes round: frame 1, frame 2, and the still again.
+      QTRY_COMPARE(sidebar->frame(), 1);
+      QTRY_COMPARE(sidebar->frame(), 2);
+      QTRY_COMPARE(sidebar->frame(), 0);
+      // What is repainted is the two small frames, never the box around both and never
+      // the sidebar: at the sidebar's scale they are 10x10 and 15x5, with a pixel around each.
+      Painted painted;
+      sidebar->installEventFilter(&painted);
+      QTRY_VERIFY(painted.seen.size() >= 6);
+      sidebar->removeEventFilter(&painted);
+      const double scale = qMax(sidebar->width(), 250) / 500.0;
+      const int most = qRound((20 * scale + 3) * (20 * scale + 3) + (30 * scale + 3) * (10 * scale + 3));
+      for (const QRegion &region : painted.seen) {
+          int area = 0;
+          for (const QRect &part : region) area += part.width() * part.height();
+          QVERIFY2(area > 0 && area <= most, qPrintable(QString("%1 pixels repainted, at most %2 wanted").arg(area).arg(most)));
+      }
+      // Out of sight it rests, and starts again when shown.
+      QTRY_COMPARE(sidebar->frame(), 1);
+      settings.textWash = 25;
+      window.applySettings(settings);
+      QCOMPARE(sidebar->frame(), 1);
+      settings.artUnfocused = true;
+      window.applySettings(settings);
+      QCOMPARE(sidebar->frame(), 1);
+      sidebar->hide();
+      QVERIFY(!sidebar->moving());
+      sidebar->show();
+      QVERIFY(sidebar->moving());
+      window.showMinimized();
+      QTRY_VERIFY(!sidebar->moving());
+      window.showNormal();
+      QTRY_VERIFY(sidebar->moving());
+      // The Theme tab offers Animate under a picture that moves; off, the picture is its still.
+      auto reset = qScopeGuard([] { Settings{}.save(); });
+      settings.artUnfocused = false;
+      {
+          OptionsDialog dialog(settings);
+          auto *moves = dialog.findChild<QCheckBox *>("artMoves");
+          auto *unfocused = dialog.findChild<QCheckBox *>("artUnfocused");
+          QVERIFY(moves && !moves->isHidden() && moves->isChecked());
+          QVERIFY(unfocused && !unfocused->isHidden() && unfocused->isEnabled() && !unfocused->isChecked());
+          dialog.findChild<QTabWidget *>("optionTabs")->setCurrentIndex(1);
+          dialog.show();
+          QCoreApplication::processEvents();
+          QVERIFY(dialog.findChild<QSlider *>("textWash")->width() >= 300);
+          QVERIFY(dialog.height() <= 700);
+          int told = 0;
+          connect(&dialog, &OptionsDialog::changed, &dialog, [&](const Settings &fresh) {
+              settings = fresh;
+              ++told;
+          });
+          unfocused->click();
+          QCOMPARE(told, 1);
+          QVERIFY(settings.artUnfocused);
+          Settings saved;
+          saved.load();
+          QVERIFY(saved.artUnfocused);
+          moves->click();
+          QCOMPARE(told, 2);
+          QVERIFY(!settings.artMoves && !unfocused->isEnabled() && unfocused->isChecked());
+          moves->click();
+          QVERIFY(unfocused->isEnabled() && unfocused->isChecked());
+          moves->click();
+      }
+      window.applySettings(settings);
+      QVERIFY(!sidebar->moving());
+      QVERIFY(sidebar->hasBackdrop());
+      QTest::qWait(200);
+      QCOMPARE(sidebar->frame(), -1);
+      {
+          OptionsDialog restored(settings);
+          restored.findChild<QDialogButtonBox *>()->button(QDialogButtonBox::RestoreDefaults)->click();
+          Settings saved;
+          saved.load();
+          QVERIFY(saved.artMoves && !saved.artUnfocused);
+      }
+      // An animation that cannot be played is a still, and the tab says why.
+      QVERIFY(art.open(QIODevice::WriteOnly) && art.write(overwritten(apngOf(still, true, parts, 0), "acTL", 0, 0, big(5))) > 0);
+      art.close();
+      {
+          OptionsDialog faulty(settings);
+          QVERIFY(faulty.findChild<QCheckBox *>("artMoves")->isHidden());
+          const QString notes = faulty.findChild<QLabel *>("themeNotes")->text();
+          QVERIFY2(notes.contains("The sidebar picture does not move: it says it has 5 frames and holds 3."), qPrintable(notes));
+      }
+      // Under a picture that does not move there is nothing to offer, and nothing to say.
+      qunsetenv("LEYLINE_SIDEBAR_ART");
+      OptionsDialog plain(settings);
+      QVERIFY(plain.findChild<QCheckBox *>("artMoves")->isHidden());
+      QVERIFY(plain.findChild<QCheckBox *>("artUnfocused")->isHidden());
+      QVERIFY(!plain.findChild<QLabel *>("themeNotes")->text().contains("does not move"));
+  }
+  void theScriptoriumCandlesAreSmallAndRestOnTheirStill() {
+      // Scriptorium's three pictures (asked 2026-12-13) are the first that move. Each is
+      // a painting whose candle flame is redrawn 35 times; this holds what keeps them
+      // cheap: every frame after the still goes over it and takes itself away, so a play
+      // ends on the still with nothing to put back, and none is larger than the light
+      // around the flame.
+      qunsetenv("LEYLINE_SIDEBAR_ART");
+      QStringList offered;
+      for (const BackdropChoice &choice : themeBackdrops("scriptorium")) offered << choice.token + "|" + choice.title;
+      QCOMPARE(offered, (QStringList{"niche|Niche", "carved|Carved wall", "shelf|Full shelf"}));
+      for (const BackdropChoice &choice : themeBackdrops("scriptorium")) {
+          QCOMPARE(backdropArt("scriptorium", choice.token).size(), QSize(500, 1500));
+          QString problem;
+          const Apng motion = backdropMotion("scriptorium", choice.token, &problem);
+          QVERIFY2(problem.isEmpty(), qPrintable(choice.token + ": " + problem));
+          QCOMPARE(motion.frames.size(), 36);
+          QVERIFY(motion.stillIsFirst && motion.plays == 0 && motion.frames.first().after == ApngFrame::Stays);
+          for (int i = 1; i < motion.frames.size(); ++i) {
+              const ApngFrame &f = motion.frames.at(i);
+              QVERIFY2(f.over && f.after == ApngFrame::Reverts && f.ms == 90 && f.rect.width() <= 220 && f.rect.height() <= 220,
+                       qPrintable(QString("%1 frame %2").arg(choice.token).arg(i)));
+          }
+      }
+  }
+  void theNewPageIconIsDarkWhereverItsButtonIsBrightGreen() {
+      // The gel themes paint New Page bright green (#55b422 at its middle) whatever the
+      // theme, so a dark theme's pale text made a pale page on it (asked 2026-12-12).
+      // Elsewhere the icon is the text colour, as it was.
+      auto luminance = [](const QColor &c) {
+          auto linear = [](double v) { return v <= 0.04045 ? v / 12.92 : std::pow((v + 0.055) / 1.055, 2.4); };
+          return 0.2126 * linear(c.redF()) + 0.7152 * linear(c.greenF()) + 0.0722 * linear(c.blueF());
+      };
+      const QColor green("#55b422");
+      QStringList gels;
+      for (const ThemeChoice &theme : themeChoices()) {
+          if (!theme.look.glossy) {
+              QCOMPARE(theme.look.newPageInk, theme.look.text);
+              continue;
+          }
+          gels << theme.token;
+          const double ink = luminance(theme.look.newPageInk);
+          QVERIFY2(ink < luminance(green), qPrintable(theme.token));  // darker than the button
+          // 3:1 is the floor for a picture, as against 4.5 for text (WCAG 1.4.11). The pale
+          // ink this replaced, #dbe9f5, is lighter than the button and 2.1:1 against it.
+          const double ratio = (luminance(green) + 0.05) / (ink + 0.05);
+          QVERIFY2(ratio >= 3, qPrintable(QString("%1: %2").arg(theme.token).arg(ratio)));
+      }
+      QCOMPARE(gels, (QStringList{"aero", "aero-dark", "luna", "noir"}));
+  }
+  void theThemeTabOffersSidebarArtOnlyUnderAThemeThatHasSome() {
+      Settings settings;
+      settings.theme = "aero-dark";
+      OptionsDialog dialog(settings);
+      auto *backdrop = dialog.findChild<QComboBox *>("backdrop");
+      auto *wash = dialog.findChild<QSlider *>("textWash");
+      auto *percent = dialog.findChild<QLabel *>("textWashValue");
+      QVERIFY(backdrop && wash && percent);
+      dialog.findChild<QTabWidget *>("optionTabs")->setCurrentIndex(1);
+      dialog.show();
+      QCoreApplication::processEvents();
+      QVERIFY2(wash->width() >= 300, qPrintable(QString::number(wash->width())));
+      QVERIFY(wash->geometry().top() > backdrop->geometry().bottom());
+      QVERIFY(dialog.height() <= 700);
+      QCOMPARE(backdrop->count(), 7);  // None + leylines, bubbles, aurora, horizon, glass-depths, zeal
+      QCOMPARE(backdrop->itemText(0) + "|" + backdrop->itemText(1) + "|" + backdrop->itemText(4), QString("None|Ley lines|Horizon"));
+      QCOMPARE(backdrop->currentData().toString(), QString("leylines"));
+      QCOMPARE(wash->value(), 65);
+      QCOMPARE(percent->text(), QString("65%"));
+      Settings last;
+      int changes = 0;
+      connect(&dialog, &OptionsDialog::changed, &dialog, [&](const Settings &s) { last = s; ++changes; });
+      wash->setValue(40);
+      QCOMPARE(changes, 1);
+      QCOMPARE(last.textWash, 40);
+      QCOMPARE(percent->text(), QString("40%"));
+      backdrop->setCurrentIndex(0);
+      QCOMPARE(changes, 2);
+      QCOMPARE(last.backdrop, QString("none"));
+      Settings reread;
+      reread.load();
+      QCOMPARE(reread.backdrop + "|" + QString::number(reread.textWash), QString("none|40"));
+      // A theme with no art has no such row.
+      settings.theme = "dark";
+      OptionsDialog plain(settings);
+      QVERIFY(!plain.findChild<QComboBox *>("backdrop") && !plain.findChild<QSlider *>("textWash"));
+      Settings defaults;  // leave the suite's settings file as other tests expect it
+      defaults.save();
   }
   void thePaletteForEachThemeFollowsTheDesktopOnlyWhereItAgrees() {
       // Hand-made desktops: a light one (#f0f0f0 window, black text) and a dark one.
@@ -541,6 +2118,11 @@ private slots:
       QCOMPARE(paletteForTheme("system", light), light);
       QCOMPARE(paletteForTheme("system", dark), dark);
       QCOMPARE(paletteForTheme("sepia", light).color(QPalette::Window), darkOnLight.color(QPalette::Window));
+      // A scheme brings its own palette to either desktop.
+      QCOMPARE(paletteForTheme("atlas", dark), paletteForTheme("atlas", light));
+      QCOMPARE(paletteForTheme("atlas", dark).color(QPalette::Base), QColor("#f7f1e1"));
+      for (const ThemeChoice &theme : themeChoices()) QVERIFY2(isTheme(theme.token), qPrintable(theme.token));
+      QVERIFY(!isTheme("sepia"));
   }
   void aThemeRebuildKeepsTheGraphAndPageUnderTheNewPalette() {
       QTemporaryDir graph;
@@ -2892,15 +4474,19 @@ QCOMPARE(foldedRows(primary_), QStringList({"folded", "open"}));
         QVERIFY(index && filter);
         QCOMPARE(index->count(), 3);
         QTest::qWait(20);
-        const auto before = canvas(primary_)->mapToScene(canvas(primary_)->viewport()->rect().center());
-        const auto scale = canvas(primary_)->transform().m11();
+        auto *map = graphMap(primary_);
+        map->settle();
+        const auto before = map->viewCentre();
+        const auto scale = map->viewScale();
         filter->setText("gAmMa");
         QCOMPARE(index->count(), 1);
         QCOMPARE(index->item(0)->data(Qt::UserRole).toString(), QString("pages/Gamma.md"));
         QTest::mouseClick(index->viewport(), Qt::LeftButton, Qt::NoModifier, index->visualItemRect(index->item(0)).center());
         QCOMPARE(primary_->location().graph.selected, QString("P:pages/Gamma.md"));
-        QVERIFY(QLineF(before,canvas(primary_)->mapToScene(canvas(primary_)->viewport()->rect().center())).length() < 1);
-        QCOMPARE(canvas(primary_)->transform().m11(), scale);
+        map->settle();
+        QCOMPARE(map->selectedPage(), map->pageIndex("pages/Gamma.md"));
+        QVERIFY(QLineF(before, map->viewCentre()).length() < 0.001);
+        QCOMPARE(map->viewScale(), scale);
         QTest::mouseClick(primary_->findChild<QPushButton *>("graphOpenRight"), Qt::LeftButton);
         QCOMPARE(primary_->location().key, QString());
         QCOMPARE(secondary_->location().key, QString("pages/Gamma.md"));
@@ -2914,10 +4500,10 @@ QCOMPARE(foldedRows(primary_), QStringList({"folded", "open"}));
         auto *toggle = primary_->findChild<QToolButton *>("graphIndexToggle");
         QVERIFY(index && filter && toggle);
         auto *outer=window_->findChild<QToolButton *>("sidebarToggle");
-        const int width=canvas(primary_)->width();
+        const int width=graphMap(primary_)->width();
         QTest::mouseClick(outer,Qt::LeftButton);
         QTest::qWait(20);
-        QVERIFY(canvas(primary_)->width()>width);
+        QVERIFY(graphMap(primary_)->width()>width);
         QVERIFY(index->isVisible());
         QTest::mouseClick(outer,Qt::LeftButton);
         filter->setText("Beta");
@@ -2931,14 +4517,18 @@ QCOMPARE(foldedRows(primary_), QStringList({"folded", "open"}));
         filter->setText("Beta");
         QTest::mouseClick(toggle, Qt::LeftButton);
         QVERIFY(!index->isVisible());
+        // Zoom in by the button: the scale the map is heading for is 1.2 times what it
+        // was, and it is that scale, not one caught mid-move, that the tab keeps.
+        const auto scaleBefore = graphMap(primary_)->viewScale();
         QTest::mouseClick(primary_->findChild<QToolButton *>("graphZoomIn"), Qt::LeftButton);
-        const auto scale = canvas(primary_)->transform().m11();
+        const auto scale = graphMap(primary_)->viewScale();
+        QVERIFY(qAbs(scale - scaleBefore * 1.2) < 1e-9);
         clickTab(1, Qt::LeftButton);
         clickTab(0, Qt::LeftButton);
         QTest::qWait(20);
         QVERIFY(!index->isVisible());
         QCOMPARE(filter->text(), QString("Beta"));
-        QCOMPARE(canvas(primary_)->transform().m11(), scale);
+        QVERIFY(qAbs(graphMap(primary_)->viewScale() - scale) < 1e-9);
         QTest::mouseClick(toggle, Qt::LeftButton);
         QCOMPARE(index->count(), 1);
         filter->setFocus();
@@ -2976,11 +4566,8 @@ QCOMPARE(foldedRows(primary_), QStringList({"folded", "open"}));
         QCOMPARE(primary_->location().kind,Location::PageView);
         QCOMPARE(primary_->location().key,QString("pages/Gamma.md"));
         primary_->back(); QTest::qWait(20);
-        auto *view=canvas(primary_);
-        for (auto *item : view->scene()->items()) if (item->data(0).toString()=="P:pages/Alpha.md") {
-            QTest::mouseDClick(view->viewport(),Qt::LeftButton,Qt::NoModifier,view->mapFromScene(item->scenePos()));
-            break;
-        }
+        auto *map=graphMap(primary_);
+        QTest::mouseDClick(map,Qt::LeftButton,Qt::NoModifier,map->pagePoint(map->pageIndex("pages/Alpha.md")));
         QCOMPARE(primary_->location().kind,Location::PageView);
         QCOMPARE(primary_->location().key,QString("pages/Alpha.md"));
         primary_->back(); QTest::qWait(20);
@@ -2997,7 +4584,7 @@ QCOMPARE(foldedRows(primary_), QStringList({"folded", "open"}));
         auto *pin=window_->findChild<QToolButton *>("pinCurrent");
         QTest::mouseClick(pin,Qt::LeftButton); QVERIFY(pin->isChecked());
         window_->setSourcePath(graph_.path());
-        QTest::keyClick(canvas(primary_),Qt::Key_R,Qt::ControlModifier);
+        QTest::keyClick(graphMap(primary_),Qt::Key_R,Qt::ControlModifier);
         QTest::qWait(20);
         QCOMPARE(primary_->location().kind,Location::Graph);
         QCOMPARE(primary_->location().key,QString());
@@ -3140,16 +4727,12 @@ QCOMPARE(foldedRows(primary_), QStringList({"folded", "open"}));
     }
     void overviewEdgeKeepsDirectedSourceEvidence() {
         primary_->go({Location::Graph, {}, {}}); QTest::qWait(20);
-        auto *view=canvas(primary_);
-        bool clicked=false;
-        for (auto *item : view->scene()->items()) {
-            if (item->data(0).toString().startsWith("E:") && item->toolTip().startsWith("Alpha → Beta")) {
-                auto *edge=static_cast<QGraphicsPathItem *>(item);
-                QTest::mouseClick(view->viewport(),Qt::LeftButton,Qt::NoModifier,view->mapFromScene(edge->path().pointAtPercent(.5)));
-                clicked=true; break;
-            }
-        }
-        QVERIFY(clicked);
+        // A click on the line between Alpha and Beta, where it is once the map has come to rest.
+        auto *map=graphMap(primary_);
+        const int tie=map->tieBetween(map->pageIndex("pages/Alpha.md"),map->pageIndex("pages/Beta.md"));
+        QVERIFY(tie>=0);
+        map->settle();
+        QTest::mouseClick(map,Qt::LeftButton,Qt::NoModifier,map->tiePoint(tie));
         QVERIFY(primary_->location().graph.selected.startsWith("E:"));
         auto *evidence=primary_->findChild<QListWidget *>("graphEvidence");
         QCOMPARE(evidence->count(),1);
@@ -3158,20 +4741,190 @@ QCOMPARE(foldedRows(primary_), QStringList({"folded", "open"}));
         QTest::mouseClick(primary_->findChild<QPushButton *>("graphOpenRight"),Qt::LeftButton);
         QCOMPARE(secondary_->location().key,QString("pages/Beta.md"));
     }
-    void overviewLayoutHandlesEmptyDisconnectedAndLargerGraphs() {
-        QVERIFY(graphLayout(0,{}).isEmpty());
-        QVector<std::pair<int,int>> edges;
-        for (int i=0;i<700;++i) edges.push_back({i,i+1});
-        QElapsedTimer timer; timer.start();
-        const auto points=graphLayout(1000,edges);
-        QCOMPARE(points.size(),1000);
-        QSet<QPair<qint64,qint64>> distinct;
-        for (const auto &p : points) {
-            QVERIFY(std::isfinite(p.x()) && std::isfinite(p.y()));
-            distinct.insert({qRound64(p.x()*1000),qRound64(p.y()*1000)});
+    void mapFindsTheIslandsOfAKnownGraph() {
+        // Two triangles joined by one tie, and a page with no links. By hand: seven
+        // ties; a triangle holds three of them and its pages' links add up to seven,
+        // so the two apart score 2 * (3/7 - (7/14)^2) = 0.357 in modularity against 0
+        // for one community of six. Each triangle is an island; the lone page a third.
+        GraphCanvas map(themeFromPalette());
+        map.resize(900, 700);
+        QVector<GraphPage> pages;
+        for (const char *name : {"A", "B", "C", "D", "E", "F", "Lone"}) pages.append(GraphPage{name, name});
+        map.setGraph(pages, {{0, 1, 1}, {1, 2, 1}, {0, 2, 1}, {3, 4, 1}, {4, 5, 1}, {3, 5, 1}, {2, 3, 1}});
+        QCOMPARE(map.islandCount(), 3);
+        QCOMPARE(map.islandOf(0), map.islandOf(1));
+        QCOMPARE(map.islandOf(1), map.islandOf(2));
+        QCOMPARE(map.islandOf(3), map.islandOf(4));
+        QCOMPARE(map.islandOf(4), map.islandOf(5));
+        QVERIFY(map.islandOf(0) != map.islandOf(3));
+        QVERIFY(map.islandOf(6) != map.islandOf(0) && map.islandOf(6) != map.islandOf(3));
+        // In the atlas a page is aimed nearer every page of its island than any page of the other.
+        map.setMode(GraphCanvas::Mode::Atlas);
+        auto apart = [&](int a, int b) { return QLineF(map.pageAim(a), map.pageAim(b)).length(); };
+        for (int a : {0, 1, 2})
+            for (int b : {0, 1, 2})
+                for (int c : {3, 4, 5}) QVERIFY2(apart(a, b) < apart(a, c), qPrintable(QString("%1 %2 %3").arg(a).arg(b).arg(c)));
+    }
+    void mapOrbitRingsPagesByTheirDistanceFromTheFocus() {
+        // A chain A-B-C-D and a lone page E. Around A: B is one link away, C two, D
+        // three, and nothing leads to E.
+        GraphCanvas map(themeFromPalette());
+        map.resize(900, 700);
+        QVector<GraphPage> pages;
+        for (const char *name : {"A", "B", "C", "D", "E"}) pages.append(GraphPage{name, name});
+        map.setGraph(pages, {{0, 1, 1}, {1, 2, 1}, {2, 3, 1}});
+        map.setMode(GraphCanvas::Mode::Orbit);
+        map.selectPage(0);
+        QCOMPARE(map.depthOf(0), 0);
+        QCOMPARE(map.depthOf(1), 1);
+        QCOMPARE(map.depthOf(2), 2);
+        QCOMPARE(map.depthOf(3), 3);
+        QCOMPARE(map.depthOf(4), -1);
+        auto out = [&](int page) { return std::hypot(map.pageAim(page).x(), map.pageAim(page).y()); };
+        QCOMPARE(out(0), 0.0);
+        QVERIFY(out(1) > 0 && out(2) > out(1) && out(3) > out(2));
+        QVERIFY(out(4) >= out(3));  // beyond the second ring the far and the unreachable share rows
+        // A ring's first page sits straight above the focus.
+        QVERIFY(qAbs(map.pageAim(1).x()) < 0.001 && map.pageAim(1).y() < 0);
+        // A click on B travels there: A and C are now one link away, D two.
+        map.settle();
+        QTest::mouseClick(&map, Qt::LeftButton, Qt::NoModifier, map.pagePoint(1));
+        QCOMPARE(map.depthOf(1), 0);
+        QCOMPARE(map.depthOf(0), 1);
+        QCOMPARE(map.depthOf(2), 1);
+        QCOMPARE(map.depthOf(3), 2);
+        QCOMPARE(map.selectedPage(), 1);
+    }
+    void mapRestsWhenNothingMovesAndADraggedPagePullsItsLinks() {
+        // A hub with four spokes, and a pair that links only to each other.
+        GraphCanvas map(themeFromPalette());
+        map.resize(900, 700);
+        QVector<GraphPage> pages;
+        for (const char *name : {"Hub", "a", "b", "c", "d", "X", "Y"}) pages.append(GraphPage{name, name});
+        map.setGraph(pages, {{0, 1, 1}, {0, 2, 1}, {0, 3, 1}, {0, 4, 1}, {5, 6, 1}});
+        QVERIFY(map.moving());  // the end of the simulation is still playing
+        map.settle();
+        QVERIFY(!map.moving());  // at rest the timer is stopped: an open graph costs nothing
+        const QPointF hub = map.pageSpot(0), spoke = map.pageSpot(1), other = map.pageSpot(5);
+        // Carry the hub 400 world units to the right and hold it there.
+        const QPoint from = map.pagePoint(0);
+        const int reach = int(400 * map.viewScale());
+        QTest::mousePress(&map, Qt::LeftButton, Qt::NoModifier, from);
+        QTest::mouseMove(&map, from + QPoint(reach / 2, 0));
+        QTest::mouseMove(&map, from + QPoint(reach, 0));
+        QVERIFY(map.moving());
+        map.settle();  // held, the simulation stays warm; this runs it a long while
+        QVERIFY(qAbs(map.pageSpot(0).x() - hub.x() - 400) < 3);  // the hub is where the pointer is
+        // Its spoke came along, to within the length of its tie (64 + 5 = 69 at rest, pushed
+        // out somewhat by the other spokes). The pair has no tie to the hub and is not
+        // carried: it moves nowhere near the 400 in the drag's direction (measured: it
+        // drifts 163 the other way, back toward the middle the hub left).
+        QVERIFY2(QLineF(map.pageSpot(0), map.pageSpot(1)).length() < 140, qPrintable(QString::number(QLineF(map.pageSpot(0), map.pageSpot(1)).length())));
+        QVERIFY(map.pageSpot(1).x() - spoke.x() > 250);
+        QVERIFY2(map.pageSpot(5).x() - other.x() < 100, qPrintable(QString::number(map.pageSpot(5).x() - other.x())));
+        QTest::mouseRelease(&map, Qt::LeftButton, Qt::NoModifier, from + QPoint(reach, 0));
+        map.settle();
+        QVERIFY(!map.moving());
+        QCOMPARE(map.selectedPage(), -1);  // a drag is not a click
+        // Pointing at a page plays its ties, so the timer runs; pointing away lets it stop.
+        // Over the pair, since the hub was carried out past the widget's edge; and sent
+        // directly, since QTest::mouseMove delivers no move without a button to a widget.
+        QVERIFY(map.rect().contains(map.pagePoint(5)));
+        QSignalSpy hovered(&map, &GraphCanvas::pageHovered);
+        const QPointF over = map.pagePoint(5);
+        QMouseEvent pass(QEvent::MouseMove, over, map.mapToGlobal(over), Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(&map, &pass);
+        QCOMPARE(hovered.count(), 1);
+        QVERIFY(hovered.last().at(0).toInt() == 5 || hovered.last().at(0).toInt() == 6);  // one of the pair, whichever is nearer
+        QVERIFY(map.moving());
+        QEvent leave(QEvent::Leave);
+        QCoreApplication::sendEvent(&map, &leave);
+        map.settle();
+        QVERIFY(!map.moving());
+    }
+    void mapHandlesEmptyAndLargerGraphs() {
+        GraphCanvas map(themeFromPalette());
+        map.resize(900, 700);
+        map.setGraph({}, {});
+        QCOMPARE(map.pageCount(), 0);
+        QVERIFY(map.grab().width() > 0);  // paints with nothing in it
+        // A thousand pages, 700 of them in one chain: the constellation comes to rest
+        // with every page somewhere finite and no two on one spot, in every layout.
+        QVector<GraphPage> pages;
+        QVector<GraphTie> ties;
+        for (int i = 0; i < 1000; ++i) pages.append(GraphPage{QString::number(i), QString::number(i)});
+        for (int i = 0; i < 700; ++i) ties.append(GraphTie{i, i + 1, 1});
+        QElapsedTimer timer;
+        timer.start();
+        map.setGraph(pages, ties);
+        qInfo("1000-page map shown after %lld ms", timer.elapsed());
+        for (auto mode : {GraphCanvas::Mode::Constellation, GraphCanvas::Mode::Atlas, GraphCanvas::Mode::Orbit}) {
+            map.setMode(mode);
+            map.settle();
+            QVERIFY(!map.moving());
+            QSet<QPair<qint64, qint64>> distinct;
+            for (int i = 0; i < 1000; ++i) {
+                const QPointF at = map.pageSpot(i);
+                QVERIFY(std::isfinite(at.x()) && std::isfinite(at.y()));
+                distinct.insert({qRound64(at.x() * 100), qRound64(at.y() * 100)});
+            }
+            QCOMPARE(distinct.size(), 1000);
+            QVERIFY(map.grab().width() > 0);
         }
-        QCOMPARE(distinct.size(),1000);
-        qInfo("1000-page fixed layout: %lld ms",timer.elapsed());
+        qInfo("1000-page map through three layouts after %lld ms", timer.elapsed());
+    }
+    void theMapsLayoutIsChosenRememberedAndSavedWithTheView() {
+        QTemporaryDir root;
+        QVERIFY(QDir(root.path()).mkdir("pages"));
+        for (const auto &f : QList<QPair<QString, QByteArray>>{{"pages/A.md", "- [[B]]\n"}, {"pages/B.md", "- [[C]]\n"}, {"pages/C.md", "- end\n"}}) {
+            QFile file(root.filePath(f.first));
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            file.write(f.second);
+        }
+        Engine engine;
+        QString error;
+        QVERIFY2(engine.open(root.path(), &error), qPrintable(error));
+        // The remembered layout lives in the (private) settings: none before this test, none after.
+        auto forget = [] { QSettings(QSettings::IniFormat, QSettings::UserScope, "leyline", "leyline").remove("graph/layout"); };
+        forget();
+        auto forgetAfter = qScopeGuard(forget);
+        auto checked = [](GraphView &graph) {
+            QStringList on;
+            for (const char *name : {"graphLayoutConstellation", "graphLayoutAtlas", "graphLayoutOrbit"})
+                if (graph.findChild<QToolButton *>(name)->isChecked()) on << name;
+            return on.join(' ');
+        };
+        {
+            // With nothing chosen before, the map is the constellation (asked 2026-12-11).
+            GraphView graph(engine, themeFromPalette(), Settings{}.font());
+            graph.resize(1100, 800);
+            graph.show();
+            graph.setPage({}, {});
+            QCOMPARE(checked(graph), QString("graphLayoutConstellation"));
+            QCOMPARE(graph.state().layout, 0);
+            QVERIFY(graph.findChild<QToolButton *>("graphLayoutAtlas")->isVisible());
+            QTest::mouseClick(graph.findChild<QToolButton *>("graphLayoutAtlas"), Qt::LeftButton);
+            QCOMPARE(checked(graph), QString("graphLayoutAtlas"));
+            QCOMPARE(graph.findChild<GraphCanvas *>("graphMap")->mode(), GraphCanvas::Mode::Atlas);
+            QCOMPARE(graph.state().layout, 1);
+            // Around one page there is no map and no layout to choose.
+            graph.setPage("pages/A.md", {});
+            QVERIFY(!graph.findChild<QToolButton *>("graphLayoutAtlas")->isVisible());
+        }
+        {
+            // The next graph opened starts in the layout chosen last; a saved view's own layout wins over it.
+            GraphView graph(engine, themeFromPalette(), Settings{}.font());
+            graph.resize(1100, 800);
+            graph.show();
+            graph.setPage({}, {});
+            QCOMPARE(checked(graph), QString("graphLayoutAtlas"));
+            GraphState saved;
+            saved.layout = 2;
+            graph.setPage({}, saved);
+            QCOMPARE(checked(graph), QString("graphLayoutOrbit"));
+            // Restoring a view is not a choice: the remembered layout is still the atlas.
+            QCOMPARE(QSettings(QSettings::IniFormat, QSettings::UserScope, "leyline", "leyline").value("graph/layout").toInt(), 1);
+        }
     }
     void overviewEdgeSelectionSurvivesAnEarlierConnectionOnReload() {
         QTemporaryDir root; QVERIFY(QDir(root.path()).mkdir("pages"));
@@ -3183,8 +4936,9 @@ QCOMPARE(foldedRows(primary_), QStringList({"folded", "open"}));
         Engine engine; QString error; QVERIFY2(engine.open(root.path(),&error),qPrintable(error));
         GraphView graph(engine,themeFromPalette(),Settings{}.font()); graph.resize(1100,800); graph.show();
         graph.setPage({},{}); QTest::qWait(20);
-        for (auto *item : graph.findChild<QGraphicsView *>("graphCanvas")->scene()->items())
-            if (item->data(0).toString().startsWith("E:")) { item->setSelected(true); break; }
+        auto *map=graph.findChild<GraphCanvas *>("graphMap");
+        map->settle();
+        QTest::mouseClick(map,Qt::LeftButton,Qt::NoModifier,map->tiePoint(0));  // the one tie, C to B
         const auto saved=graph.state(); QVERIFY(saved.selected.startsWith("E:"));
         QVERIFY(write("A","- [[B]]\n")); // Sorts before C → B in the new snapshot.
         QVERIFY2(engine.open(root.path(),&error),qPrintable(error));
@@ -3241,7 +4995,7 @@ QCOMPARE(foldedRows(primary_), QStringList({"folded", "open"}));
         QTest::qWait(20);
         auto *index = graph.findChild<QListWidget *>("graphIndex");
         QVERIFY(index); QCOMPARE(index->count(), 3);
-        auto count = [&graph] { int n=0; for (auto *item : graph.findChild<QGraphicsView *>("graphCanvas")->scene()->items()) if (item->data(1).toBool()) ++n; return n; };
+        auto count = [&graph] { return graph.findChild<GraphCanvas *>("graphMap")->pageCount(); };
         QCOMPARE(count(), 3);
         auto *filter = graph.findChild<QLineEdit *>("graphFilter");
         filter->setText("Lone");

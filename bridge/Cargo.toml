@@ -1,6 +1,6 @@
 [package]
 name = "leyline-bridge"
-version = "0.8.9"
+version = "0.8.14"
 edition = "2024"
 description = "C++ bridge (cxx) from the Qt shell to the Leyline engine"
 license = "GPL-3.0-or-later"

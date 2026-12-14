@@ -1,4 +1,5 @@
 #include "window.h"
+#include "backdrop.h"
 #include "recycle_dialog.h"
 #include <QScopedValueRollback>
 #include "favorites.h"
@@ -50,7 +51,7 @@ Window::Window(Engine &engine, const Theme &theme, Settings settings)
     folds_->overrides = library_.folds();
     setWindowTitle("Leyline");
     refreshPages();
-    sidebar_ = new QWidget;
+    sidebar_ = new Sidebar;
     sidebar_->setObjectName("pageSidebar");
     auto *side = new QVBoxLayout(sidebar_);
     side->setContentsMargins(8, 8, 8, 8);
@@ -71,23 +72,13 @@ Window::Window(Engine &engine, const Theme &theme, Settings settings)
     folds_->sourceFolds = settings_.foldsToFiles;
     setFoldAccents(settings_.foldAccents);
     Trace::setEnabled(settings_.traceTimings || Trace::enabled());
-    // A lit nav item is coloured by the weight of what it does (mockup D, 2026-10-28):
-    // a pane-opener (Journals, Page graph) gets a gold left bar + warm tint; a page-list
-    // swapper (Recent, Pinned) keeps the blue fill. The graph switcher, below, joins the
-    // blue family. So Journals (gold) no longer reads the same as Recent (blue).
-    auto feature = [this, side](const QString &text, const char *name, auto action, bool pane = false) {
+    auto feature = [this, side](const QString &text, const char *name, auto action) {
         auto *button = new QPushButton;
         button->setObjectName(name);
         button->setText(text);
         button->setFont(settings_.font());
         button->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
         button->setCheckable(true);
-        const QString checked = pane
-            ? QString("QPushButton:checked {background:%1; color:%2; border-left:3px solid %3; padding-left:3px;}")
-                  .arg(theme_.goldBg.name(), theme_.goldText.name(), theme_.goldEdge.name())
-            : QString("QPushButton:checked {background:%1; color:%2;}").arg(theme_.refBg.name(), theme_.link.name());
-        button->setStyleSheet(QString("QPushButton {text-align:left; padding:6px; border:0; border-radius:3px;}"
-            "%1 QPushButton:hover {background:%2;}").arg(checked, theme_.rule.name()));
         connect(button, &QPushButton::clicked, this, action);
         side->addWidget(button);
         return button;
@@ -96,12 +87,12 @@ Window::Window(Engine &engine, const Theme &theme, Settings settings)
     // Qt flips a checkable button on every click, so clicking the lit one (already there)
     // would blank it while the reader stayed put (asked 2026-10-28). updateTabs re-asserts
     // the lit state from the primary's location, so a second click just keeps you there.
-    journalsButton_ = feature("Journals", "navJournals", [this] { go({Location::Journals, {}, {}}); updateTabs(); }, true);
+    journalsButton_ = feature("Journals", "navJournals", [this] { go({Location::Journals, {}, {}}); updateTabs(); });
     graphButton_ = feature("Page graph", "navGraph", [this] {
         if (primary_->state() && primary_->location().kind==Location::Graph && primary_->location().key.isEmpty()) primary_->focusSurface();
         else go({Location::Graph, {}, {}});
         updateTabs();
-    }, true);
+    });
     graphButton_->setToolTip("Show all pages and connections; Ctrl+G opens the current page's local graph");
     graphButton_->setEnabled(!pages_.isEmpty());
     // Recent and Pinned replace the page list in place, the way the graph name opens the
@@ -113,6 +104,7 @@ Window::Window(Engine &engine, const Theme &theme, Settings settings)
     pinnedButton_ = feature("Pinned", "navPinned",
         [this] { showList(listMode_ == ListMode::Pinned ? ListMode::Pages : ListMode::Pinned); });
     pinnedButton_->setToolTip("Pinned pages, graphs and searches, in place of the page list");
+    styleNav();
     auto *pinsRow = new QHBoxLayout;
     side->removeWidget(pinnedButton_);
     pinsRow->addWidget(pinnedButton_, 1);
@@ -145,7 +137,7 @@ Window::Window(Engine &engine, const Theme &theme, Settings settings)
     // above the list, not a dialog; "#Page and click it" stays the fast way.
     auto *plus = new QToolButton;
     plus->setObjectName("newPage");
-    plus->setIcon(newPageIcon(theme_.text, theme_.accent));
+    plus->setIcon(newPageIcon(theme_.newPageInk, theme_.accent));
     plus->setText("New Page");
     plus->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
     plus->setToolTip("New Page  (Ctrl+N)");
@@ -155,7 +147,6 @@ Window::Window(Engine &engine, const Theme &theme, Settings settings)
     newPageEntry_ = new QLineEdit;
     newPageEntry_->setObjectName("newPageEntry");
     newPageEntry_->setPlaceholderText("Page name");
-    newPageEntry_->installEventFilter(this);  // Esc cancels; an empty field goes with the focus
     newPageEntry_->hide();
     connect(newPageEntry_, &QLineEdit::returnPressed, this, [this] { newPage(newPageEntry_->text()); });
     side->addWidget(newPageEntry_);
@@ -184,30 +175,37 @@ Window::Window(Engine &engine, const Theme &theme, Settings settings)
     pageList_ = new QListWidget;
     pageList_->setObjectName("pageIndex");
     pageList_->setToolTip("Middle-click: new tab · Right-click: page actions");
-    pageList_->viewport()->installEventFilter(this);
     pageList_->setFrameShape(QFrame::NoFrame);
     pageList_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     pageList_->setUniformItemSizes(true);
+    pageList_->setItemDelegate(new OutlinedItems(pageList_));
     side->addWidget(pageList_, 1);
     graphList_ = new QListWidget;
     graphList_->setObjectName("graphIndex");
     graphList_->setFrameShape(QFrame::NoFrame);
     graphList_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    graphList_->setItemDelegate(new OutlinedItems(graphList_));
     graphList_->hide();
     side->addWidget(graphList_, 1);
     libraryList_ = new QListWidget;  // Recent or Pinned, by listMode_, in the page list's place
     libraryList_->setObjectName("libraryIndex");
     libraryList_->setToolTip("Middle-click: open in a new tab");
-    libraryList_->viewport()->installEventFilter(this);  // middle-click opens a background tab
     libraryList_->setFrameShape(QFrame::NoFrame);
     libraryList_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     libraryList_->setUniformItemSizes(true);
+    libraryList_->setItemDelegate(new OutlinedItems(libraryList_));
     libraryList_->hide();
     side->addWidget(libraryList_, 1);
     // The plain name is a button too: a click lists the graphs in place of the pages
     // (mockup D, 2026-10-27), another click puts the pages back. Not before the
     // lists exist: the filter reads them, and setCursor already sends an event.
     graphName_->installEventFilter(this);
+    // The filter compares against the lists, so every watched widget joins here, once
+    // they all exist. Installed where each widget is made, an early event (a style
+    // sheet polishes a widget at once) reaches the filter with list pointers unset.
+    newPageEntry_->installEventFilter(this);  // Esc cancels; an empty field goes with the focus
+    pageList_->viewport()->installEventFilter(this);
+    libraryList_->viewport()->installEventFilter(this);  // middle-click opens a background tab
     graphName_->setCursor(Qt::PointingHandCursor);
     connect(pagesButton_, &QToolButton::clicked, this, [this](bool visible) {
         pageList_->setVisible(visible);
@@ -233,10 +231,11 @@ Window::Window(Engine &engine, const Theme &theme, Settings settings)
     connect(draftRetry_, &QTimer::timeout, this, &Window::retryDrafts);
     status_->setWordWrap(true);
     status_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-    showStatus(QString("%1 pages · %2 blocks · read-only").arg(engine_.pageCount()).arg(engine_.blockCount()));
+    showStatus(QString("%1 pages · %2 blocks · read-only").arg(pages_.size()).arg(engine_.blockCount()));
     side->addWidget(status_);
     filterPages({});
     updateTitleRow();
+    applyBackdrop();
 
     primary_ = new Reader(engine_, pages_, theme_, settings_, library_, false);
     secondary_ = new Reader(engine_, pages_, theme_, settings_, library_, true);
@@ -253,6 +252,7 @@ Window::Window(Engine &engine, const Theme &theme, Settings settings)
     panes_->setStretchFactor(0, 1);
     panes_->setStretchFactor(1, 1);
     tabBar_ = new TabBar;
+    tabBar_->setMarks(theme_.paneA, theme_.paneB);
     sidebarToggle_ = new QToolButton;
     sidebarToggle_->setObjectName("sidebarToggle");
     sidebarToggle_->setAccessibleName("Toggle page list");
@@ -534,7 +534,7 @@ namespace {
 QJsonObject graphJson(const GraphState &g) {
     return {{"journals", g.journals}, {"selected", g.selected}, {"zoom", g.zoom}, {"cx", g.center.x()},
             {"cy", g.center.y()}, {"positioned", g.positioned}, {"indexVisible", g.indexVisible},
-            {"filter", g.filter}, {"sort", g.sort}, {"indexWidth", g.indexWidth}};
+            {"filter", g.filter}, {"sort", g.sort}, {"indexWidth", g.indexWidth}, {"layout", g.layout}};
 }
 GraphState graphFromJson(const QJsonObject &o) {
     GraphState g;
@@ -547,6 +547,9 @@ GraphState graphFromJson(const QJsonObject &o) {
     g.filter = o.value("filter").toString();
     g.sort = o.value("sort").toInt();
     g.indexWidth = o.value("indexWidth").toInt(240);
+    g.layout = o.value("layout").toInt(-1);
+    // A view saved before the map had layouts was measured on another map: fit instead.
+    if (!o.contains("layout")) g.positioned = false;
     return g;
 }
 QJsonObject locationJson(const Location &l) {
@@ -748,7 +751,7 @@ void Window::updateTitleRow() {
     // blue checked fill, like Recent and Pinned (asked 2026-10-28). Padding stays constant
     // so the name does not jump when it lights.
     graphName_->setStyleSheet(listMode_ == ListMode::Graphs
-        ? QString("#graphName{background:%1; color:%2; border-radius:3px; padding:3px;}").arg(theme_.refBg.name(), theme_.link.name())
+        ? QString("#graphName{background:%1; color:%2; border-radius:3px; padding:3px;}").arg(rowFill(theme_.refBg), theme_.link.name())
         : "#graphName{padding:3px;}");
     if (query.isEmpty() || listOverlay()) {  // an overlay list filters itself: no page-search offer
         font = bold;
@@ -856,8 +859,9 @@ void Window::setSourcePath(const QString &path) {
     sourcePath_ = path;
     updateTitleRow();
     reloadButton_->show();
-    showStatus(QString("%1 pages · %2 blocks · files on disk · click a block to edit")
-        .arg(engine_.pageCount()).arg(engine_.blockCount()));
+    // The listed pages, journals included: the engine's own count would add a page the
+    // lists leave out (Logseq's untouched contents file).
+    showStatus(QString("%1 pages · %2 blocks").arg(pages_.size()).arg(engine_.blockCount()));
     status_->setToolTip(path);
     Settings::rememberSource(path);  // a bare start preselects this graph
     // Every open passes through here, and so does every save (sourceUpdated): the
@@ -1346,6 +1350,7 @@ static Dialog *openSettingsDialog(QPointer<QDialog> &open, const Settings &setti
 void Window::openOptions() {
     if (auto *dialog = openSettingsDialog<OptionsDialog>(settingsDialog_, settings_, this)) {
         connect(dialog, &OptionsDialog::changed, this, &Window::applySettings);
+        connect(dialog, &OptionsDialog::themesReloaded, this, [this] { emit themeChanged(settings_.theme); });
         dialog->show();
     }
 }
@@ -1379,6 +1384,8 @@ Window *Window::rebuilt(const std::function<void()> &applyPalette) {
 
 void Window::applySettings(const Settings &settings) {
     const bool themeSwitched = settings.theme != settings_.theme;
+    const bool backdropChanged = settings.backdrop != settings_.backdrop || settings.artMoves != settings_.artMoves;
+    const bool presentationChanged = settings.textWash != settings_.textWash || settings.artUnfocused != settings_.artUnfocused;
     const bool recoveryChanged = settings.recoverySnapshots != settings_.recoverySnapshots;
     const bool scaleChanged = settings.interfaceScale != settings_.interfaceScale;
     // The layout only reorders suggestions, so underlines already drawn stay right.
@@ -1394,10 +1401,111 @@ void Window::applySettings(const Settings &settings) {
     setFoldAccents(settings.foldAccents);
     Trace::setEnabled(settings.traceTimings || std::getenv("LEYLINE_QT_TRACE") != nullptr);
     applyKeys();
+    if (backdropChanged || presentationChanged) applyBackdrop(backdropChanged);
     if (scaleChanged) emit relaunchRequested();  // main relaunches on the same graph and view
     filterPages(search_->text());  // the accent switch changes what the filter matches
     updateTitleRow();
     if (themeSwitched) emit themeChanged(settings.theme);  // the dialog has saved it already
+}
+
+// The fill behind a lit or hovered sidebar row: solid, or over art let through so the
+// picture shows through the row.
+QString Window::rowFill(const QColor &colour) const {
+    if (!sidebar_->hasBackdrop()) return colour.name();
+    return QString("rgba(%1,%2,%3,%4)").arg(colour.red()).arg(colour.green()).arg(colour.blue()).arg(kLitOverArt);
+}
+
+// The selected row of a sidebar list over art: the accent, as see-through as a lit nav
+// row. The gel themes keep their light from above, a paler top half with a hard line
+// at the middle.
+QString Window::selectionFill() const {
+    const QColor accent = theme_.accent;
+    if (!theme_.glossy) return rowFill(accent);
+    return QString("qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 %1, stop:0.48 %2, stop:0.5 %3, stop:1 %4)")
+        .arg(rowFill(accent.lighter(160)), rowFill(accent.lighter(125)), rowFill(accent), rowFill(accent.lighter(120)));
+}
+
+// A lit nav row is coloured by the weight of what it does (mockup D, 2026-10-28): a
+// pane-opener (Journals, Page graph) gets a gold left bar and a warm tint; a page-list
+// swapper (Recent, Pinned) gets the blue fill, as the graph name does when its list is
+// open. So Journals no longer reads the same as Recent.
+void Window::styleNav() {
+    for (QPushButton *button : {journalsButton_, graphButton_, recentButton_, pinnedButton_}) {
+        const bool pane = button == journalsButton_ || button == graphButton_;
+        const QString checked = pane
+            ? QString("QPushButton:checked {background:%1; color:%2; border-left:3px solid %3; padding-left:3px;}")
+                  .arg(rowFill(theme_.goldBg), theme_.goldText.name(), theme_.goldEdge.name())
+            : QString("QPushButton:checked {background:%1; color:%2;}").arg(rowFill(theme_.refBg), theme_.link.name());
+        button->setStyleSheet(QString("QPushButton {text-align:left; padding:6px; border:0; border-radius:3px;}"
+            "%1 QPushButton:hover {background:%2;}").arg(checked, rowFill(theme_.rule)));
+    }
+}
+
+void Window::setBackdropRenderer(std::function<bool(const Settings &)> renderer) {
+    backdropRenderer_ = std::move(renderer);
+    applyBackdrop();
+}
+
+// The art behind the sidebar, where the theme has some. With it the lists take the
+// wash as their ground and the text that sits on the picture is outlined in the
+// page's colour (backdrop.h); without it all three are as the theme left them.
+void Window::applyBackdrop(bool reload) {
+    const bool rendered = backdropRenderer_ && backdropRenderer_(settings_);
+    // Dragging Text wash or changing the focus policy must preserve the current frame.
+    if (reload) {
+        const QImage art = backdropArt(theme_.scheme, settings_.backdrop);
+        const Apng motion = settings_.artMoves && !rendered ? backdropMotion(theme_.scheme, settings_.backdrop) : Apng();
+        sidebar_->setBackdrop(art, motion, theme_.surface);
+        styleNav();        // lit rows let the picture through
+        updateTitleRow();  // and so does the graph name when it is lit
+    }
+    sidebar_->setPresentation(settings_.textWash, settings_.artUnfocused);
+    const bool on = sidebar_->hasBackdrop();
+    const QColor ground = theme_.surface;
+    QString sheet;
+    if (on) {
+        sheet = QString("#pageSidebar QListWidget { background: rgba(%1,%2,%3,%4); }"
+                        "#pageSidebar QListWidget::item:selected { background: %5; }")
+                    .arg(ground.red()).arg(ground.green()).arg(ground.blue()).arg(settings_.textWash / 100.0)
+                    .arg(selectionFill());
+        // A sheetless theme's buttons are opaque and block the picture. Over art, give the
+        // sidebar's own chrome buttons (the same ones a sheet styles by these selectors,
+        // never the nav toggles) a translucent face so the scene carries through them, the
+        // way the gel sheets do without the rest of that look (asked 2026-12-13). A theme
+        // with a sheet styles its own buttons and is left alone.
+        if (!theme_.hasSheet) {
+            auto rgba = [](const QColor &c, double a) {
+                return QString("rgba(%1,%2,%3,%4)").arg(c.red()).arg(c.green()).arg(c.blue()).arg(a, 0, 'f', 2);
+            };
+            // The chrome buttons a sheet styles (not the nav toggles). A pseudo-state must
+            // be put on every selector in the list, not on the list: a comma list with one
+            // ":hover" suffix would style the others in their resting state.
+            const QStringList sel = {"#pageSidebar QPushButton[checkable=\"false\"]",
+                                     "#pageSidebar QToolButton#pagesSection",
+                                     "#pageSidebar QToolButton#pinCurrent",
+                                     "#pageSidebar QToolButton#newPage"};
+            auto with = [&sel](const QString &suffix) {
+                QStringList out;
+                for (const QString &s : sel) out << s + suffix;
+                return out.join(", ");
+            };
+            sheet += QString("%1 { background: %2; border: 1px solid %3; border-radius: 5px;"
+                             " padding: 4px 10px; color: %4; }"
+                             "%5 { background: %6; border-color: %7; }"
+                             "%8 { background: %9; }")
+                         .arg(with(QString()), rgba(ground, 0.34), rgba(theme_.text, 0.28), theme_.text.name(),
+                              with(":hover"), rgba(theme_.accent, 0.42), rgba(theme_.accent, 0.85),
+                              with(":pressed"))
+                         .arg(rgba(theme_.accent, 0.60));
+        }
+    }
+    sidebar_->setStyleSheet(sheet);
+    if (!reload) return;
+    for (QWidget *text : std::initializer_list<QWidget *>{graphName_, journalsButton_, graphButton_, recentButton_, pinnedButton_, newPageHint_, status_})
+        text->setGraphicsEffect(on ? new TextOutline(ground, text) : nullptr);
+    for (QListWidget *list : {pageList_, graphList_, libraryList_})
+        static_cast<OutlinedItems *>(list->itemDelegate())->setOutline(on ? ground : QColor());
+    sidebar_->update();
 }
 
 void Window::openGraph() {

@@ -259,6 +259,8 @@ private:
     bool exactSubtrees_ = false;
 
     Theme theme_;
+    // A corner radius as the theme draws it: none under the bevelled schemes.
+    double corner(double radius) const { return theme_.square ? 0 : radius; }
     HistoryControls *historyControls_;
     QFont font_;
     int columnWidth_ = 860;

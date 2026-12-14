@@ -18,13 +18,25 @@ that need more than the program itself to explain. What each version added is in
 - `src/tabbar.*` — tab mouse controls and primary/secondary markers.
 - `src/engine.*` — the C++ face of `bridge/src/lib.rs`.
 - `src/graph_view.*` — shared graph widgets, history and local reference map.
-- `src/graph_overview.cpp` — whole-graph scene, searchable index and source evidence.
-- `src/graph_layout.*` — deterministic bounded layout; sampled repulsion for large graphs.
+- `src/graph_overview.cpp` — the whole graph: what the map is given, the searchable
+  index and the source evidence of a selected page or link.
+- `src/graph_canvas.*` — the map of the whole graph, one widget that paints itself
+  and knows pages only by index (no engine, so `leyline-lab-graph` runs it alone).
+  Three layouts over the same pages: **Constellation** (a live simulation after
+  d3-force; a dragged page pulls its links), **Atlas** (communities found by
+  modularity, drawn as islands named for their most linked page, with the links
+  between two islands folded into one line) and **Orbit** (a clicked page in the
+  middle, its links ringed around it by distance). A layout sets where each page
+  should be and pages travel there, so one layout turns into the next. The timer
+  runs only while something moves; an open graph at rest costs nothing. The same
+  graph always starts from the same spiral and so comes to rest the same way.
+  Gradients are drawn once per colour and stamped. Past 500 pages the simulation
+  finds neighbours through a grid.
 - `src/location.h` — typed locations and per-pane graph state shared by history.
 - `src/history_controls.h` — margin arrows shared by outline and graph views.
 - `src/library.*` — SQLite-backed Recent/Pinned targets, isolated by graph path.
 - `src/settings.*` — reading font (default Source Sans 3, 12 pt) and column
-  width, persisted with `QSettings` (`~/.config/leyline/leyline.conf`; `%APPDATA%\leyline\leyline.ini` on Windows),
+  width, persisted with `QSettings` (`~/.config/leyline/leyline.ini`; `%APPDATA%\leyline\leyline.ini` on Windows),
   editable live with Ctrl+, .
 - `fonts/` — Source Sans 3 (OFL), compiled into leyline-qt and loaded only when the
   system lacks the family (Windows); inline code uses the platform's fixed font.
@@ -37,9 +49,35 @@ that need more than the program itself to explain. What each version added is in
   installation, nothing fetched.
 - `src/math_preview.*` — the formula at the editor's caret, drawn beside it
   while it is typed.
-- `src/theme.*` — document colours derived from the application palette. On an
-  LXQt desktop that is the user's palette; on a light desktop the program
-  switches itself to a dark Fusion palette (house rule: dark by default).
+- `src/theme.*`, `src/theme_file.*` — every colour the shell paints with. Three
+  themes follow the desktop: Dark (the default; a dark desktop's own palette, else
+  a built-in dark Fusion one), Light (the mirror image) and Follow the desktop. The
+  rest are folders, each a `theme.ini` and its pictures. The shipped ones are in
+  `themes/`, compiled in as originals and written from there into the themes folder
+  of Leyline's data, where they are read and can be edited beside the user's own
+  (Copy this theme and Reload themes, on the Theme tab of Options). A theme gives four palette colours and, if it likes, the inks a
+  palette has no role for (heading, link, tag, bullet, the lit colour, the second
+  pane's tab mark); every other colour is mixed from those, the same way for a
+  desktop palette. Muted text is the faintest mix that still reads on the page and
+  on the sidebar. A theme may also name one of three style sheets (`sheets/`) and
+  give its inks: gloss (gradient chrome, gel buttons, glass tabs; Aero and Aero
+  Dark), soft (softer gels, an orange line on the open tab; Luna and Noir) and
+  bevel (one grey face, bevelled edges; Classic and Classic Night). A folder with
+  a fault is not offered, and the Theme tab says what the fault is.
+  `docs/themes.md` is the reference for the format and the how-to.
+- `src/apng.*` — an animated PNG read and played: where each frame goes, for how
+  long, and which part of the picture a step changed. `leyline-apngtool`
+  (`lab/apngtool.cpp`) lists, assembles and times such files.
+- `src/backdrop.*` — art behind the sidebar, for a theme whose folder brings
+  pictures, chosen beside the swatches. Amber offers Plotter with an orbiting
+  satellite and Field Station as a still. With art on, the sidebar's text gets what a full-art
+  card's text gets: a wash of the page's colour behind it (the Text wash slider,
+  65% unless changed) and a one-pixel outline in that colour around it, and a lit
+  or selected row is see-through so the picture is not covered.
+  Options → Theme offers **Animate** for a moving picture and **Keep animating
+  when unfocused** for playback while using another program. The latter is
+  off by default. Hidden sidebars and minimized windows pause in either case.
+  `LEYLINE_SIDEBAR_ART=<png>` tries a picture without putting it in a folder.
 
 Rendered page references show no brackets; the raw text keeps them for editing.
 
@@ -97,6 +135,40 @@ page, a right-click on a formula offers **Copy TeX** and **Copy as image**; the
 image is dark on white at three times the size, whatever the theme, since it is
 meant for somewhere else.
 
+## Bubbles GPU lab (Linux)
+
+This separate executable opens the real editor on a temporary Tide Pool notebook.
+Closing it discards the notes. The shader draws Aero Dark at a target of 60 fps.
+Use `--day` for Aero. Press **F6** to switch between the shader and the ordinary
+sidebar player in the same window. The lab copies your theme's `bubbles.png`
+into a temporary profile, preferring `bubbles-motion.png` if you keep both.
+With neither file it uses the bundled still.
+Use `--cpu` to start with the ordinary player and no OpenGL widget.
+With animated Bubbles installed, Options → Theme controls both players.
+Changing Text wash, Animate or focus behavior in the lab only affects
+that session. F6 keeps those settings.
+
+From the repository root with the usual shell build dependencies plus Qt 6
+OpenGL and OpenGLWidgets:
+
+```sh
+build=/tmp/cmake-builds/leyline
+cmake -S qt -B "$build" -DLEYLINE_BUBBLES_LAB=ON
+cmake --build "$build" --target leyline-bubbles-lab
+"$build/leyline-bubbles-lab"
+```
+
+`--bench` runs a non-activating X11 window offscreen, counts swaps and process
+CPU time while moving and paused, and exits. `--capture FILE` saves the GL
+layer alone. Check the renderer printed on stderr. A software GL driver can
+run the same shaders. When desktop GL 3.3 is unavailable the lab falls back
+to the ordinary player, and a GPU benchmark exits with a failure status.
+
+The shaders in `lab/bubbles.vert` and `lab/bubbles.frag` use instanced quads,
+one per bubble and one for the light behind them. Keep the layer order, seeds
+and lens centres in `lab/bubbles_gl.cpp` aligned with `lab/bubbles.rs`. The
+normal editor target does not link this lab or its Qt OpenGL modules.
+
 ## Build, run, install
 
 ```sh
@@ -126,6 +198,11 @@ setup wizard instead. The chooser, the sidebar and the window's menu offer **Ope
 Logseq folder…** and **New graph…**. A new graph is a folder with `pages/`, `journals/`
 and a minimal `logseq/config.edn` (Logseq's default journal formats spelled out), so
 Logseq opens it too.
+
+Logseq puts a `pages/contents.md` holding one empty bullet into every folder it opens,
+for its Contents sidebar. While that file holds nothing but empty bullets, the page
+lists, the completion popup, the search palette and the graph leave it out; a
+`[[contents]]` link still opens it, and it is listed from the first character typed in it.
 
 Options: at most one of `--archive SQLITE` or `--source DIR`; `--journals`, `--search TEXT`, `--graph` (whole graph; local when used with `--page`), `--font FAMILY --pt N` (this run only),
 `--assets DIR`, `--size WxH`, `--no-sidebar`, `--screenshot out.png` (`--refs` scrolls to the

@@ -3292,6 +3292,42 @@ void enterOutdentsAnEmptyFinalChildAndTheSwitchDisablesIt() {
         QCOMPARE(text(reader_)->toPlainText(), QString("## Session 4:"));
         QVERIFY(reader_->finishEditing());
     }
+    void logseqsUntouchedContentsPageIsListedFromTheFirstKeyTypedInIt() {
+        // Logseq leaves `pages/contents.md` holding a bare bullet in every graph (asked
+        // 2026-12-12). The page list leaves it out while it holds nothing, a link to it
+        // still opens it, and the first key typed there lists it.
+        QVERIFY(write("contents", "-"));
+        QVERIFY(write("B", "- See [[contents]]\n"));
+        QString error;
+        QVERIFY(engine_.open(root_.path(), &error));
+        window_ = std::make_unique<Window>(engine_, themeFromPalette(), Settings{});
+        window_->resize(1400, 900);
+        window_->setSourcePath(root_.path());
+        window_->show();
+        reader_ = window_->findChild<Reader *>("primaryReader");
+        auto *index = window_->findChild<QListWidget *>("pageIndex");
+        QVERIFY(reader_ && index);
+        const auto listed = [index] {
+            QStringList titles;
+            for (int row = 0; row < index->count(); ++row)
+                titles << index->item(row)->text();
+            return titles;
+        };
+        QCOMPARE(listed(), QStringList({"A", "B"}));
+        // The count under the sidebar is of the listed pages, so it agrees with the list.
+        QVERIFY2(window_->findChild<QLabel *>("windowStatus")->text().startsWith("2 pages · "),
+                 qPrintable(window_->findChild<QLabel *>("windowStatus")->text()));
+        QCOMPARE(engine_.resolvePage("contents"), QString("pages/contents.md"));
+        window_->go({Location::PageView, "pages/contents.md", {}});
+        emit reader_->outline()->editRequested(engine_.blocks("pages/contents.md")[0].id, -1);
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        QTest::qWait(50);
+        auto *edit = text(reader_);
+        QVERIFY(edit);
+        QTest::keyClicks(edit, "x");
+        QTRY_COMPARE(listed(), QStringList({"A", "B", "contents"}));
+        QVERIFY(reader_->finishEditing());
+    }
     void longEditorTextGrowsTheEditorInsteadOfScrolling() {
         // Seen 2026-10-20 on a real page: links render short but edit long, so a block
         // that reads as one line edits as two. The editor must take the laid-out

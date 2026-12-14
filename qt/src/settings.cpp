@@ -1,5 +1,8 @@
 #include "settings.h"
+#include "theme.h"
+#include "backdrop.h"
 #include "keymap.h"
+#include <QSlider>
 #include <QButtonGroup>
 #include <QHeaderView>
 #include <QKeySequenceEdit>
@@ -8,7 +11,6 @@
 #include <QTableWidget>
 #include <QCheckBox>
 #include <QHBoxLayout>
-#include <QRadioButton>
 #include <QFrame>
 #include <QComboBox>
 #include <QDialogButtonBox>
@@ -22,12 +24,21 @@
 #include <QScrollArea>
 #include <QGuiApplication>
 #include <QScreen>
+#include <QDesktopServices>
+#include <QDir>
+#include <QFileInfo>
+#include <QUrl>
 
-// Settings live in an ini file on every platform (~/.config/leyline/leyline.conf,
+// Settings live in an ini file on every platform (~/.config/leyline/leyline.ini,
 // %APPDATA%\leyline\leyline.ini): QSettings(org, app) would use the registry on
 // Windows, which nothing can redirect, and the test suites must keep their
 // settings private (2026-10-21).
 #include <QSpinBox>
+#include <cmath>
+#include <QPainterPath>
+#include <QPainter>
+#include <QGridLayout>
+#include <QAbstractButton>
 
 void Settings::load() {
     QSettings s(QSettings::IniFormat, QSettings::UserScope, "leyline", "leyline");
@@ -37,7 +48,11 @@ void Settings::load() {
     interfaceScale = s.value("interface/scale", interfaceScale).toDouble();
     smoothScrolling = s.value("reading/smoothScrolling", smoothScrolling).toBool();
     theme = s.value("look/theme", theme).toString();
-    if (theme != "dark" && theme != "light" && theme != "system") theme = "dark";
+    if (!isTheme(theme)) theme = "dark";
+    backdrop = s.value("look/backdrop", backdrop).toString();
+    textWash = qBound(0, s.value("look/textWash", textWash).toInt(), 100);
+    artMoves = s.value("look/artMoves", artMoves).toBool();
+    artUnfocused = s.value("look/artUnfocused", artUnfocused).toBool();
     lastSource = s.value("graph/lastSource").toString();
     remoteImages = s.value("advanced/remoteImages", remoteImages).toBool();
     foldsToFiles = s.value("advanced/foldsToFiles", foldsToFiles).toBool();
@@ -72,6 +87,10 @@ void Settings::save() const {
     s.setValue("interface/scale", interfaceScale);
     s.setValue("reading/smoothScrolling", smoothScrolling);
     s.setValue("look/theme", theme);
+    s.setValue("look/backdrop", backdrop);
+    s.setValue("look/textWash", textWash);
+    s.setValue("look/artMoves", artMoves);
+    s.setValue("look/artUnfocused", artUnfocused);
     s.setValue("advanced/remoteImages", remoteImages);
     s.setValue("advanced/foldsToFiles", foldsToFiles);
     s.setValue("advanced/foldAccents", foldAccents);
@@ -282,14 +301,122 @@ public:
 };
 }
 
+namespace {
+// One theme in the picker: a small picture of its window over its name.
+class ThemeSwatch : public QAbstractButton {
+public:
+    // `split`, when given, is a second look drawn in the lower right half.
+    explicit ThemeSwatch(const ThemeChoice &choice, const ThemeChoice *split = nullptr) : choice_(choice) {
+        if (split) split_ = *split, hasSplit_ = true;
+        setText(choice.title);
+        setCheckable(true);
+        setCursor(Qt::PointingHandCursor);
+        // A name wider than the picture wraps to a second line and the swatch grows by it.
+        const QFontMetricsF metrics(nameFont(true));
+        setFixedSize(100, 78 + (metrics.horizontalAdvance(choice.title) > 100 ? int(std::ceil(metrics.lineSpacing())) : 0));
+    }
+protected:
+    void paintEvent(QPaintEvent *) override {
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing);
+        const QRectF card(3.5, 3.5, width() - 7, 50);
+        QPainterPath shape;
+        shape.addRoundedRect(card, 5, 5);
+        p.save();
+        p.setClipPath(shape);
+        drawLook(p, card, choice_);
+        if (hasSplit_) {
+            QPainterPath half;
+            half.moveTo(card.topRight());
+            half.lineTo(card.bottomRight());
+            half.lineTo(card.bottomLeft());
+            half.closeSubpath();
+            p.setClipPath(shape.intersected(half));
+            drawLook(p, card, split_);
+        }
+        p.restore();
+        QColor edge = palette().color(QPalette::WindowText);
+        edge.setAlpha(underMouse() ? 150 : 70);
+        p.setBrush(Qt::NoBrush);
+        p.setPen(isChecked() ? QPen(palette().color(QPalette::Highlight), 2.5) : QPen(edge, 1));
+        p.drawRoundedRect(card, 5, 5);
+        if (hasFocus() && !isChecked()) {
+            p.setPen(QPen(palette().color(QPalette::WindowText), 1, Qt::DotLine));
+            p.drawRoundedRect(card.adjusted(-2, -2, 2, 2), 6, 6);
+        }
+        p.setFont(nameFont(isChecked()));
+        p.setPen(palette().color(QPalette::WindowText));
+        const QRectF name(0, card.bottom() + 4, width(), height() - card.bottom() - 4);
+        p.drawText(name, Qt::AlignHCenter | Qt::AlignTop | Qt::TextWordWrap, text());
+    }
+    void enterEvent(QEnterEvent *event) override { update(); QAbstractButton::enterEvent(event); }
+    void leaveEvent(QEvent *event) override { update(); QAbstractButton::leaveEvent(event); }
+private:
+    QFont nameFont(bool chosen) const {
+        QFont f = font();
+        f.setPointSizeF(f.pointSizeF() * 0.88);
+        f.setBold(chosen);
+        return f;
+    }
+    // The window in miniature: the sidebar with its selected row, then a heading and
+    // three bulleted lines carrying a link and a tag.
+    static void drawLook(QPainter &p, const QRectF &card, const ThemeChoice &c) {
+        const Theme &t = c.look;
+        const double side = card.width() * 0.28;
+        QLinearGradient chrome(card.topLeft(), card.bottomLeft());
+        chrome.setColorAt(0, c.windowTop);
+        chrome.setColorAt(1, c.window);
+        p.fillRect(card, t.surface);
+        p.fillRect(QRectF(card.left(), card.top(), side, card.height()), chrome);
+        auto bar = [&p](double x, double y, double w, const QColor &colour, double h = 3) {
+            p.setPen(Qt::NoPen);
+            p.setBrush(colour);
+            p.drawRoundedRect(QRectF(x, y, w, h), h / 2, h / 2);
+        };
+        QColor ink = t.text;
+        ink.setAlphaF(0.7);
+        const double sx = card.left() + 4, sw = side - 8;
+        bar(sx, card.top() + 7, sw * 0.8, ink);
+        bar(sx, card.top() + 15, sw * 0.6, ink);
+        bar(sx - 1, card.top() + 22, sw + 2, t.accent, 6);
+        bar(sx, card.top() + 33, sw * 0.7, ink);
+        const double x = card.left() + side + 7, w = card.right() - x - 6;
+        bar(x, card.top() + 7, w * 0.5, t.heading, 5);
+        const struct { double width; const QColor *tail; } lines[] = {{0.9, nullptr}, {0.55, &t.link}, {0.6, &t.tag}};
+        double y = card.top() + 19;
+        for (const auto &line : lines) {
+            p.setPen(Qt::NoPen);
+            if (t.glossy) {
+                QRadialGradient orb(QPointF(x + 1, y + 0.6), 3.4);
+                orb.setColorAt(0, Qt::white);
+                orb.setColorAt(1, t.bullet);
+                p.setBrush(orb);
+                p.drawEllipse(QPointF(x + 1.5, y + 1.5), 2.4, 2.4);
+            } else {
+                p.setBrush(t.bullet);
+                p.drawEllipse(QPointF(x + 1.5, y + 1.5), 1.7, 1.7);
+            }
+            const double lx = x + 7, lw = (w - 7) * line.width;
+            bar(lx, y, line.tail ? lw * 0.6 : lw, ink);
+            if (line.tail) bar(lx + lw * 0.6 + 3, y, lw * 0.4, *line.tail);
+            y += 9;
+        }
+    }
+    ThemeChoice choice_, split_;
+    bool hasSplit_ = false;
+};
+}
+
+// What Copy this theme has to say. A change of theme rebuilds the window and its
+// Options dialog with it, so the note waits here for the dialog that comes back.
+static QString themeNoteForNextDialog;
+
 OptionsDialog::OptionsDialog(Settings settings, QWidget *parent) : QDialog(parent), settings_(settings) {
     setWindowTitle("Leyline options");
     setObjectName("options");
-    const int width = 480, controlWidth = 170;
+    const int width = 600, controlWidth = 170;
     setFixedWidth(width);
     const QString muted = palette().color(QPalette::Disabled, QPalette::WindowText).name();
-    // Two tabs (mockup C, 2026-11-01: "room for expansion"; Advanced may join later):
-    // General holds the sections below, Keys the rebindable shortcuts.
     auto *outer = new QVBoxLayout(this);
     auto *tabs = new QTabWidget;
     tabs->setObjectName("optionTabs");
@@ -341,27 +468,204 @@ OptionsDialog::OptionsDialog(Settings settings, QWidget *parent) : QDialog(paren
         return box;
     };
 
-    heading("Theme");
-    auto *themes = new QHBoxLayout;
-    themes->setContentsMargins(4, 0, 0, 0);
-    themes->setSpacing(18);
+    // The shipped themes fit in four rows. Extra themes scroll above the art controls.
+    constexpr int columns = 5, visibleRows = 4;
+    auto *themePage = new QWidget;
+    auto *themeLayout = new QVBoxLayout(themePage);
+    themeLayout->setSpacing(6);
+    auto *themes = new QGridLayout;
+    themes->setContentsMargins(4, 4, 0, 0);
+    themes->setSpacing(6);
     auto *group = new QButtonGroup(this);
-    const std::pair<const char *, const char *> choices[] = {{"dark", "Dark"}, {"light", "Light"}, {"system", "Follow the desktop"}};
-    for (const auto &[token, title] : choices) {
-        auto *radio = new QRadioButton(title);
-        radio->setObjectName(QString("theme-%1").arg(token));
-        radio->setProperty("theme", QString(token));
-        radio->setChecked(settings_.theme == token);
-        group->addButton(radio);
-        themes->addWidget(radio);
+    const QList<ThemeChoice> choices = themeChoices();
+    const auto lightChoice = std::find_if(choices.cbegin(), choices.cend(), [](const ThemeChoice &c) { return c.token == "light"; });
+    for (int i = 0; i < choices.size(); ++i) {
+        const ThemeChoice &choice = choices.at(i);
+        // Follow the desktop cannot know the desktop's colours here: half dark, half light.
+        auto *swatch = new ThemeSwatch(choice, choice.token == "system" && lightChoice != choices.cend() ? &*lightChoice : nullptr);
+        swatch->setObjectName(QString("theme-%1").arg(choice.token));
+        swatch->setProperty("theme", choice.token);
+        swatch->setChecked(settings_.theme == choice.token);
+        group->addButton(swatch);
+        themes->addWidget(swatch, i / columns, i % columns, Qt::AlignTop);
     }
-    themes->addStretch();
-    layout->addLayout(themes);
+    auto *swatches = new QWidget;
+    swatches->setLayout(themes);
+    auto *swatchScroll = new QScrollArea;
+    swatchScroll->setObjectName("themeSwatches");
+    swatchScroll->setFrameShape(QFrame::NoFrame);
+    swatchScroll->setWidgetResizable(true);
+    swatchScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    swatchScroll->setWidget(swatches);
+    // A scroll area fills behind its widget, in the window's colour; here both stand on the tab's.
+    swatchScroll->viewport()->setAutoFillBackground(false);
+    swatches->setAutoFillBackground(false);
+    themeLayout->addWidget(swatchScroll);
     auto *themeNote = new QLabel("Applies at once. Dark is the default on every desktop.");
     themeNote->setObjectName("themeNote");
     themeNote->setStyleSheet(QString("color: %1").arg(muted));
     themeNote->setContentsMargins(4, 0, 0, 0);
-    layout->addWidget(themeNote);
+    themeLayout->addWidget(themeNote);
+    // Under a theme with art behind the sidebar: which picture, and the wash over it.
+    QComboBox *backdrop = nullptr;
+    QSlider *wash = nullptr;
+    QCheckBox *moves = nullptr, *unfocused = nullptr;
+    QString animationProblem;
+    if (const QList<BackdropChoice> backdrops = themeBackdrops(settings_.theme); !backdrops.isEmpty()) {
+        auto *art = new QGridLayout;
+        art->setContentsMargins(4, 8, 0, 0);
+        art->setColumnStretch(1, 1);
+        backdrop = new QComboBox;
+        backdrop->setObjectName("backdrop");
+        backdrop->addItem("None", "none");
+        for (const BackdropChoice &choice : backdrops) backdrop->addItem(choice.title, choice.token);
+        backdrop->setCurrentIndex(qMax(0, backdrop->findData(backdropInUse(settings_.theme, settings_.backdrop))));
+        wash = new QSlider(Qt::Horizontal);
+        wash->setObjectName("textWash");
+        wash->setRange(0, 100);
+        wash->setPageStep(10);
+        wash->setValue(settings_.textWash);
+        wash->setToolTip("Fades the art behind sidebar text. At 0% only the text's outline is left.");
+        auto *percent = new QLabel(QString("%1%").arg(settings_.textWash));
+        percent->setObjectName("textWashValue");
+        percent->setMinimumWidth(percent->fontMetrics().horizontalAdvance("100%"));
+        // Offered while the picture in use is one that moves.
+        moves = new QCheckBox("Animate");
+        moves->setObjectName("artMoves");
+        moves->setChecked(settings_.artMoves);
+        moves->setToolTip("Turn off to show the still picture.");
+        unfocused = new QCheckBox("Keep animating when unfocused");
+        unfocused->setObjectName("artUnfocused");
+        unfocused->setChecked(settings_.artUnfocused);
+        unfocused->setEnabled(settings_.artMoves);
+        unfocused->setToolTip("Keep the sidebar moving while working in another app. Uses extra power. Minimizing still pauses it.");
+        const auto offerMoves = [this, moves, unfocused](QString *problem = nullptr) {
+            const bool animated = !backdropMotion(settings_.theme, settings_.backdrop, problem).frames.isEmpty();
+            moves->setVisible(animated);
+            unfocused->setVisible(animated);
+        };
+        offerMoves(&animationProblem);
+        auto *pictureLabel = new QLabel("Sidebar art");
+        pictureLabel->setBuddy(backdrop);
+        art->addWidget(pictureLabel, 0, 0);
+        art->addWidget(backdrop, 0, 1, 1, 2);
+        auto *playback = new QHBoxLayout;
+        playback->setSpacing(20);
+        playback->addWidget(moves);
+        playback->addWidget(unfocused);
+        playback->addStretch();
+        art->addLayout(playback, 1, 1, 1, 2);
+        auto *washLabel = new QLabel("Text wash");
+        washLabel->setBuddy(wash);
+        art->addWidget(washLabel, 2, 0);
+        art->addWidget(wash, 2, 1);
+        art->addWidget(percent, 2, 2);
+        themeLayout->addLayout(art);
+        connect(backdrop, &QComboBox::currentIndexChanged, this, [this, backdrop, offerMoves, save] {
+            settings_.backdrop = backdrop->currentData().toString();
+            offerMoves();
+            save();
+        });
+        connect(moves, &QCheckBox::toggled, unfocused, &QWidget::setEnabled);
+        connect(moves, &QCheckBox::toggled, this, [this, save](bool on) {
+            settings_.artMoves = on;
+            save();
+        });
+        connect(unfocused, &QCheckBox::toggled, this, [this, save](bool on) {
+            settings_.artUnfocused = on;
+            save();
+        });
+        connect(wash, &QSlider::valueChanged, this, [this, percent, save](int value) {
+            settings_.textWash = value;
+            percent->setText(QString("%1%").arg(value));
+            save();
+        });
+    }
+    // The user's own themes (theme.h): a copy of this one to edit, their folder, and a
+    // second read of it. Under those, what kept a folder from being a theme and, for a
+    // theme of the user's own, what in it is hard to read.
+    auto *own = new QHBoxLayout;
+    own->setContentsMargins(4, 8, 0, 0);
+    auto *copy = new QPushButton("Copy this theme");
+    copy->setObjectName("copyTheme");
+    copy->setToolTip("Copies this theme into your themes folder and switches to the copy. Edit its theme.ini to change it.");
+    auto *openFolder = new QPushButton("Open themes folder");
+    openFolder->setObjectName("openThemes");
+    auto *reload = new QPushButton("Reload themes");
+    reload->setObjectName("reloadThemes");
+    reload->setToolTip("Reads your themes folder again.");
+    for (QPushButton *button : {copy, openFolder, reload}) {
+        button->setAutoDefault(false);
+        own->addWidget(button);
+    }
+    own->addStretch();
+    themeLayout->addLayout(own);
+    QStringList notes;
+    if (!themeNoteForNextDialog.isEmpty()) notes << themeNoteForNextDialog;
+    themeNoteForNextDialog.clear();
+    if (const QStringList problems = themeProblems(); !problems.isEmpty()) {
+        notes << "Can't use these folders as themes:";
+        notes << problems.mid(0, 6);
+        if (problems.size() > 6) notes << QString("and %1 more").arg(problems.size() - 6);
+    }
+    notes << themeUpdates().mid(0, 3);
+    const auto current = std::find_if(choices.cbegin(), choices.cend(), [this](const ThemeChoice &c) { return c.token == settings_.theme; });
+    if (current != choices.cend())
+        if (const QStringList low = themeReadability(*current); !low.isEmpty()) {
+            notes << "Hard to read in this theme:";
+            notes << low.mid(0, 6);
+        }
+    // An animation that cannot be played shows as its still; say so, or its maker never learns why.
+    if (!animationProblem.isEmpty())
+        notes << QString("The sidebar picture does not move: %1.").arg(animationProblem);
+    auto *themeNotes = new QLabel(notes.join("\n"));
+    themeNotes->setObjectName("themeNotes");
+    themeNotes->setWordWrap(true);
+    themeNotes->setTextFormat(Qt::PlainText);
+    themeNotes->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    themeNotes->setStyleSheet(QString("color: %1").arg(muted));
+    themeNotes->setContentsMargins(4, 0, 0, 0);
+    themeNotes->setVisible(!notes.isEmpty());
+    themeLayout->addWidget(themeNotes);
+    // Four rows of pictures at most, less the height the notes take (never under two
+    // rows): with thirty themes and a fault to report the dialog is as tall as with the
+    // shipped themes alone, which is what fits a laptop screen.
+    const int rows = (choices.size() + columns - 1) / columns;
+    const int all = swatches->sizeHint().height(), oneRow = all / qMax(rows, 1);
+    const int noted = notes.isEmpty() ? 0 : themeNotes->heightForWidth(width - 56) + themeLayout->spacing();
+    swatchScroll->setFixedHeight(qMax(2 * oneRow, (rows <= visibleRows ? all : visibleRows * oneRow) - noted));
+    // The chosen theme is in view when the dialog opens, wherever it is in the list;
+    // queued, since a scroll area knows its extent only once it has been laid out.
+    if (QAbstractButton *chosen = group->checkedButton())
+        QMetaObject::invokeMethod(swatchScroll, [swatchScroll, chosen] { swatchScroll->ensureWidgetVisible(chosen, 0, 6); }, Qt::QueuedConnection);
+    connect(copy, &QPushButton::clicked, this, [this, save, themeNotes] {
+        QString error;
+        const QString folder = copyTheme(settings_.theme, &error);
+        const QString token = QFileInfo(folder).fileName();
+        if (!folder.isEmpty()) reloadThemes();
+        if (folder.isEmpty() || !isTheme(token)) {
+            themeNotes->setText(folder.isEmpty() ? error : themeProblems().join("\n"));
+            themeNotes->show();
+            return;
+        }
+        themeNoteForNextDialog = QString("Copied to %1. Edit theme.ini there, then click Reload themes.").arg(QDir::toNativeSeparators(folder));
+        settings_.theme = token;
+        save();
+    });
+    connect(openFolder, &QPushButton::clicked, this, [] {
+        QDir().mkpath(userThemesFolder());
+        QDesktopServices::openUrl(QUrl::fromLocalFile(userThemesFolder()));
+    });
+    connect(reload, &QPushButton::clicked, this, [this, save] {
+        reloadThemes();
+        if (isTheme(settings_.theme)) {
+            emit themesReloaded();
+        } else {  // its folder is gone, or no longer a theme
+            settings_.theme = "dark";
+            save();
+        }
+    });
+    themeLayout->addStretch();
     connect(group, &QButtonGroup::buttonToggled, this, [this, save](QAbstractButton *button, bool on) {
         if (!on) return;  // the button going off reports too; only the new choice saves
         settings_.theme = button->property("theme").toString();
@@ -450,6 +754,7 @@ OptionsDialog::OptionsDialog(Settings settings, QWidget *parent) : QDialog(paren
 
     layout->addStretch();
     tabs->addTab(general, "General");
+    tabs->addTab(themePage, "Theme");
 
     // Keys: one row per action (keymap.h), the Default beside the current key so a change
     // is visible. A key another action holds is refused with a note; Backspace unbinds.
@@ -525,7 +830,7 @@ OptionsDialog::OptionsDialog(Settings settings, QWidget *parent) : QDialog(paren
     outer->addWidget(buttons);
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::accept);
     connect(buttons->button(QDialogButtonBox::RestoreDefaults), &QPushButton::clicked, this,
-            [this, group, family, size, column, smooth, spell, preview, keyboard, fillKeys, save] {
+            [this, group, family, size, column, smooth, spell, preview, keyboard, backdrop, wash, moves, unfocused, fillKeys, save] {
                 const Settings fresh;  // each control saves and emits as it changes
                 if (!settings_.keys.isEmpty()) {
                     settings_.keys.clear();
@@ -539,6 +844,16 @@ OptionsDialog::OptionsDialog(Settings settings, QWidget *parent) : QDialog(paren
                 spell->setChecked(fresh.spellCheck);
                 preview->setChecked(fresh.mathPreview);
                 keyboard->setCurrentIndex(keyboard->findData(fresh.spellKeyboard));
+                if (backdrop) backdrop->setCurrentIndex(qMax(0, backdrop->findData(fresh.backdrop)));
+                if (wash) wash->setValue(fresh.textWash);
+                if (moves) {
+                    moves->setChecked(fresh.artMoves);
+                    unfocused->setChecked(fresh.artUnfocused);
+                } else if (settings_.artMoves != fresh.artMoves || settings_.artUnfocused != fresh.artUnfocused) {
+                    settings_.artMoves = fresh.artMoves;
+                    settings_.artUnfocused = fresh.artUnfocused;
+                    save();
+                }
                 for (auto *button : group->buttons())  // last, since a theme change rebuilds the window
                     if (button->property("theme").toString() == fresh.theme) button->setChecked(true);
             });

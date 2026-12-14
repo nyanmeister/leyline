@@ -1,6 +1,9 @@
-// Local and whole-graph views, with source evidence and independent pane state.
+// Local and whole-graph views, with source evidence and independent pane state. The
+// whole graph is a GraphCanvas (a map in one of three layouts); the view around one
+// page is a scene of cards.
 #pragma once
 #include "engine.h"
+#include "graph_canvas.h"
 #include "location.h"
 #include "theme.h"
 #include <QMap>
@@ -15,6 +18,7 @@ class QGraphicsItem;
 class QGraphicsPathItem;
 class QLineEdit;
 class QSplitter;
+class QStackedWidget;
 class QToolButton;
 class QLabel;
 class QListWidget;
@@ -47,7 +51,7 @@ private:
     void filterIndex();
     void selectOverview(const QString &key);
     void fit();
-    void refreshLabels();
+    void setMapLayout(int layout, bool remember);
     QString selectedPage() const;
     void selectRelation(const QString &key);
     void zoom(qreal factor);
@@ -64,6 +68,8 @@ private:
     QComboBox *center_;
     QLabel *centerLabel_;
     QToolButton *allPages_, *aroundPage_, *indexToggle_;
+    QToolButton *layoutButtons_[3];
+    QLabel *hint_;
     QWidget *indexPanel_;
     QLineEdit *filter_;
     QComboBox *sort_;
@@ -74,11 +80,17 @@ private:
     QPersistentModelIndex middleIndex_;
     QVector<GraphEdge> edges_;
     QMap<QString, int> edgeIds_;
-    QMap<QString, QGraphicsItem *> nodes_;
-    QVector<QGraphicsPathItem *> edgeItems_;
     QMap<QString, int> degrees_;
+    // The whole graph as the map holds it: page paths by map index and back, and
+    // which directed edge stands for each tie (the first seen of its pair).
+    QVector<GraphPage> mapPages_;
+    QVector<GraphTie> mapTies_;
+    QMap<QString, int> pageIds_;
+    QVector<int> tieEdge_, edgeTie_;
     QGraphicsScene *scene_;
     QGraphicsView *view_;
+    GraphCanvas *map_;
+    QStackedWidget *canvasStack_;
     QLabel *evidenceHeading_;
     QListWidget *evidence_;
     QPushButton *openPage_, *openRight_;

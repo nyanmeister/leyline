@@ -11,6 +11,7 @@ local recovery database and the library. Read before changing an area:
 | The read-only SQLite archive of a graph (`leyline graph-*`) | [docs/markdown-staging.md](docs/markdown-staging.md) |
 | Benchmarks, the parser fuzzer, fixtures | [docs/testing.md](docs/testing.md) |
 | Whiteboards | [docs/whiteboards.md](docs/whiteboards.md) |
+| Themes: the file format, a user's own, shipping one, style sheets, art behind the sidebar | [docs/themes.md](docs/themes.md) |
 | Persisted `wireleaf` tags and identities (the project's first name) | [docs/name-history.md](docs/name-history.md) |
 | What is planned, and the permissions design problem | [docs/roadmap.md](docs/roadmap.md) |
 
@@ -77,11 +78,16 @@ whose boundary a change touches and say which.
 | `LEYLINE_COMPOSE_TEST=1` with `QT_IM_MODULE=compose` and `XCOMPOSEFILE` | enables the two native Compose tests; `native.sh` sets all three |
 | `LEYLINE_QT_TRACE=1` | stage timings on stderr (also a setting: trace timings) |
 | `LEYLINE_SETUP_BANNER=<png>` | tries another setup-wizard banner without a rebuild |
+| `LEYLINE_SIDEBAR_ART=<png>` | tries a picture behind the sidebar under any theme that has one |
+| `LEYLINE_THEME_SEED=<seed>` | replays a theme-file round-trip run (`aThemeFileSurvivesBeingWrittenAndReadBack`) |
+| `LEYLINE_APNG_SEED=<seed>` | replays a run of generated animated pictures (`anAnimationComposesAsAPlainReadingOfTheFormatAndNamesEveryPixelItChanges`) |
+| `leyline-apngtool info\|join\|frames\|bench` (`qt/lab/`) | an animated sidebar picture's frames listed, assembled, unpacked or timed, through the shell's own player |
 | `SOAK_PRISTINE`, `SOAK_RUNS`, `SOAK_DISPLAY`, `SOAK_REPEAT`, `SOAK_KEEP`, `LEYLINE_CLI` | the external-writer soak (`qt/tests/soak.sh`), a hunt that is not part of `ctest` |
 | `leyline-qt --probe DIR` | reports what a folder lets the program do (save sequence, attributes, antivirus) |
 | `leyline-qt --spelling` | reports the dictionary and keyboard layout in use |
 | `leyline-qt --screenshot out.png`, `--size WxH`, `--bench A.md,B.md` | a picture or page-open timings without a person at the window |
 | `leyline-lab` (`qt/lab/`) | one window, the same editor lettered A/B/C with rival behaviours; links no engine, rebuilds in seconds |
+| `leyline-lab-graph --pages FILE --links FILE` | the page graph's map alone over a graph read from two text files, with a tenfold load test and frame timings |
 
 ## Before believing a check
 
@@ -92,8 +98,10 @@ whose boundary a change touches and say which.
   mutant object after a `cp` restore and the fixed build failed its own test.
 - `tests/name_migration.rs` refuses to migrate while any `leyline` or
   `leyline-qt` process runs. Close them, or read that failure as what it is.
-- Two editing tests need a window manager. Offscreen `ctest` is the baseline;
-  bare Xvfb without a window manager throws focus failures in both suites.
+- Four editing tests skip themselves offscreen: two need a native X11 display
+  with Compose, two a second window. `qt/tests/native.sh` runs them. Offscreen
+  `ctest` is the baseline; bare Xvfb without a window manager throws focus
+  failures in both suites.
 - A block without an `id::` gets a provisional id per engine open. "Survives a
   restart" needs a second `Engine`, not a second window on the same one.
 - Measure idle before per-action: an editor open with no input, a few seconds
@@ -113,7 +121,7 @@ whose boundary a change touches and say which.
 - **On a private display pass `--source DIR`.** A bare start opens the graph
   chooser.
 - **`QSettings(org, app)` is always the native format**, the registry on
-  Windows. Settings use `IniFormat` explicitly (`~/.config/leyline/leyline.conf`;
+  Windows. Settings use `IniFormat` explicitly (`~/.config/leyline/leyline.ini`;
   `%APPDATA%\leyline\leyline.ini` on Windows).
   QSettings fixes its path when QApplication is constructed, so the suites
   isolate themselves in their own `main()` first.

@@ -53,8 +53,10 @@ public:
     void restoreSession(const QJsonObject &session);
     int tabCount() const;
     void applySettings(const Settings &settings);  // every Options/Advanced change lands here
+    // A lab renderer returns true when it takes over animation from the PNG player.
+    void setBackdropRenderer(std::function<bool(const Settings &)> renderer);
 signals:
-    void themeChanged(const QString &theme);  // after the new theme setting is saved
+    void themeChanged(const QString &theme);  // after the new theme setting is saved, or its folder read again
     void relaunchRequested();                 // a setting Qt reads only at start changed (interface scale)
 protected:
     void resizeEvent(QResizeEvent *event) override;
@@ -119,6 +121,11 @@ private:
     QHash<QString, QShortcut *> shortcuts_;  // by keymap.h action id; applyKeys() sets their keys
     void bindKey(const QString &id, const std::function<void()> &action);
     void applyKeys();
+    std::function<bool(const Settings &)> backdropRenderer_;
+    void applyBackdrop(bool reload = true);
+    void styleNav();
+    QString rowFill(const QColor &colour) const;
+    QString selectionFill() const;
     QVector<std::shared_ptr<ReadingState>> closedTabs_;  // newest last, ten at most
     int nextTab_ = 1;
     int secondaryId_ = -1;
@@ -147,7 +154,7 @@ private:
     QPushButton *advancedButton_;
     QPointer<QDialog> settingsDialog_;  // Options or Advanced: one open at a time, so neither saves a stale copy
     QString assetsRoot_, filePeer_;     // carried into a rebuilt window
-    QWidget *sidebar_;
+    class Sidebar *sidebar_;
     QToolButton *sidebarToggle_;
     TabBar *tabBar_;
     QSplitter *panes_;

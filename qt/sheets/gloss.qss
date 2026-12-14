@@ -1,0 +1,32 @@
+/* Frutiger Aero, the look between Windows XP and Vista (asked 2026-12-11): a sky or
+   black glass behind the chrome, gel buttons lit from above with a hard line at the
+   middle, glass tabs.
+   A theme that names this sheet gives every ink between at-signs a value. */
+QMainWindow { background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 @back0@, stop:0.4 @back1@, stop:1 @back2@); }
+QPushButton[checkable="false"], QToolButton#pagesSection, QToolButton#pinCurrent {
+    color: @gelText@; border: 1px solid @gelEdge@; border-radius: 5px; padding: 4px 10px;
+    background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 @gel0@, stop:0.48 @gel1@, stop:0.5 @gel2@, stop:1 @gel3@); }
+QPushButton[checkable="false"]:hover, QToolButton#pagesSection:hover, QToolButton#pinCurrent:hover {
+    border-color: @hotEdge@;
+    background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 @hot0@, stop:0.48 @hot1@, stop:0.5 @hot2@, stop:1 @hot3@); }
+QPushButton[checkable="false"]:pressed { background: @pressed@; }
+QToolButton#newPage {
+    color: #ffffff; font-weight: 600; border: 1px solid @goEdge@; border-radius: 5px; padding: 4px 10px;
+    background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 #b9ec8e, stop:0.48 #7fcf48, stop:0.5 #55b422, stop:1 #7ed047); }
+QToolButton#newPage:hover {
+    background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 #cdf5a8, stop:0.48 #8fdc58, stop:0.5 #62c12c, stop:1 #90dd58); }
+#pageGraph QToolButton:checked { color: #ffffff; border: 1px solid #2a7fd0; border-radius: 4px;
+    background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 #86cdfc, stop:0.48 #4aa9f1, stop:0.5 #218fe6, stop:1 #41a8f3); }
+QLineEdit { background: @field@; border: 1px solid @fieldEdge@; border-radius: 9px; padding: 2px 8px; }
+QListWidget { background: @list@; border: 1px solid @fieldEdge@; border-radius: 5px; }
+QListWidget::item:selected { color: #ffffff;
+    background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 #86cdfc, stop:0.48 #4aa9f1, stop:0.5 #218fe6, stop:1 #41a8f3); }
+QTabBar#pageTabs::tab { color: @gelText@; padding: 4px 14px; margin-top: 3px;
+    border: 1px solid @fieldEdge@; border-bottom: 0; border-top-left-radius: 6px; border-top-right-radius: 6px;
+    background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 @glass0@, stop:0.5 @glass1@, stop:1 @glass2@); }
+QTabBar#pageTabs::tab:selected { background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 @tabOn0@, stop:1 @tabOn1@); }
+QScrollBar:vertical { background: @track@; width: 14px; margin: 0; }
+QScrollBar::handle:vertical { min-height: 32px; border: 1px solid #4a8fcf; border-radius: 6px; margin: 1px;
+    background: qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 #9ad6fc, stop:0.48 #56b0f2, stop:0.5 #2c97e8, stop:1 #57b3f4); }
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
+QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; }

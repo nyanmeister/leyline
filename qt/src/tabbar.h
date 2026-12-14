@@ -7,6 +7,8 @@ class TabBar : public QTabBar {
 public:
     explicit TabBar(QWidget *parent = nullptr);
     void setSecondary(int index);
+    // The colours of the marks under the left pane's tab and the right pane's.
+    void setMarks(const QColor &primary, const QColor &secondary) { primaryMark_ = primary; secondaryMark_ = secondary; update(); }
     int secondary() const { return secondary_; }
 signals:
     void closeRequested(int index);
@@ -18,6 +20,7 @@ protected:
     void paintEvent(QPaintEvent *event) override;
 private:
     int secondary_ = -1;
+    QColor primaryMark_, secondaryMark_;
     // A left press waits for its release: a click selects, a drag only reorders.
     int pending_ = -1;
     QPoint pressPos_;

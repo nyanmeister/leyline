@@ -1,0 +1,28 @@
+/* Windows XP: softer gels than gloss, square fields, a flat selection, an orange line
+   on the open tab and around a hovered button, the green of the Start button.
+   A theme that names this sheet gives every ink between at-signs a value. */
+QMainWindow { background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 @back0@, stop:0.35 @back1@, stop:1 @back2@); }
+QPushButton[checkable="false"], QToolButton#pagesSection, QToolButton#pinCurrent {
+    color: @btnText@; border: 1px solid @btnEdge@; border-radius: 3px; padding: 4px 10px;
+    background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 @btn0@, stop:0.85 @btn1@, stop:1 @btn2@); }
+QPushButton[checkable="false"]:hover, QToolButton#pagesSection:hover, QToolButton#pinCurrent:hover {
+    border: 2px solid @hot@; padding: 3px 9px; }
+QPushButton[checkable="false"]:pressed { background: @pressed@; }
+QToolButton#newPage {
+    color: #ffffff; font-weight: 600; border: 1px solid @goEdge@; border-radius: 3px; padding: 4px 10px;
+    background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 #8fd488, stop:0.12 #4dae4d, stop:0.9 #2f8f2f, stop:1 #43a443); }
+QToolButton#newPage:hover {
+    background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 #a6e0a0, stop:0.12 #5fbd5f, stop:0.9 #3a9f3a, stop:1 #52b452); }
+#pageGraph QToolButton:checked { color: #ffffff; border: 1px solid @selEdge@; border-radius: 3px; background: @sel@; }
+QLineEdit { background: @field@; border: 1px solid @fieldEdge@; border-radius: 0; padding: 2px 6px; }
+QListWidget { background: @list@; border: 1px solid @fieldEdge@; }
+QListWidget::item:selected { color: #ffffff; background: @sel@; }
+QTabBar#pageTabs::tab { color: @btnText@; padding: 4px 14px; margin-top: 3px;
+    border: 1px solid @tabEdge@; border-bottom: 0; border-top-left-radius: 3px; border-top-right-radius: 3px;
+    background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 @tab0@, stop:1 @tab1@); }
+QTabBar#pageTabs::tab:selected { background: @tabOn@; border-top: 3px solid @hot@; }
+QScrollBar:vertical { background: @track@; width: 16px; margin: 0; }
+QScrollBar::handle:vertical { min-height: 32px; border: 1px solid @thumbEdge@; border-radius: 3px; margin: 1px;
+    background: qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 @thumb0@, stop:1 @thumb1@); }
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
+QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; }

@@ -4,8 +4,73 @@ Newest first. Versions up to 0.7.62 (2026-10-27) were written up release by rele
 the long form further down; the later ones are the short list that comes first. What the
 shell does today is in `README.md` and the program's own Help.
 
-## 0.7.63 to 0.8.11 (2026-10-27 to 2026-12-04)
+## 0.7.63 to 0.8.28 (2026-10-27 to 2026-12-13)
 
+- **0.8.28** Three animated sidebar pictures. In Noir's Nebula, a blue ring
+  ripples around a star. Light climbs the dust pillars in Candlelight's Cinder.
+  Dusk offers Veil's violet clouds alongside Sunset. Choose a picture or None
+  under Options → Theme.
+
+- **0.8.27** Options fits five themes across. Text wash has its own row and
+  keeps the animation running as you drag. Choose **Keep animating when
+  unfocused** to let a sidebar on another monitor play while you work.
+  Minimizing the window or hiding the sidebar still pauses playback.
+
+- **0.8.26** Amber offers two sidebar pictures. In Plotter, a satellite orbits a
+  wireframe globe. Field Station shows a portable computer with an amber display
+  and a telephone handset. Choose None for plain Amber.
+
+- **0.8.25** Aero and Aero Dark carry Zeal, a fantasy sky-island behind the sidebar
+  — a sunlit floating kingdom by day on Aero, the same at night under a crescent moon
+  on Aero Dark.
+
+- **0.8.24** Night Sky now carries a Starfield behind the sidebar, its gold stars
+  twinkling, in three densities (Deep, Calm, Lush); Dusk carries a Sunset reflected
+  in a rippling lake. Both are animated and rest when Leyline is in the background.
+  A theme without a style sheet gives its sidebar buttons a translucent face while a
+  picture is behind the sidebar, so the picture carries through them, as the Aero
+  themes' glass buttons do.
+
+- **0.8.23** Leyline's themes are in your themes folder, beside your own, and you
+  can edit them there: change a `theme.ini` or a picture and press Reload themes.
+  Delete a theme's folder to get the original back. An update brings a theme you
+  haven't touched up to date and leaves one you have changed alone. Dark, Light
+  and Follow the desktop stay built in. Aero Dark has a fifth picture, Glass
+  Depths, and Phosphor its first, Computer Terminal, with falling green characters.
+- **0.8.22** Tidewater has a sidebar picture, Soundings, with a brass diving bell
+  and a softly pulsing seafoam lamp. Choose it in the Theme tab.
+- **0.8.21** A picture behind the sidebar can move. Scriptorium is a new theme: a
+  stone wall by one candle, with three pictures (Niche, Carved wall, Full shelf)
+  whose flame flickers while Leyline is the program in use and rests when it isn't.
+  Animate on the Theme tab turns the motion off. A theme of your own can bring an
+  animated PNG the same way; docs/themes.md says what makes one cheap.
+- **0.8.20** Themes are folders now, and you can make your own without rebuilding:
+  a `theme.ini` of colours, with pictures for behind the sidebar if you like, in
+  your themes folder. The Theme tab has Copy this theme, Open themes folder and
+  Reload themes, and says what's wrong with a theme it can't use. The shipped
+  themes are the same kind of folder and look exactly as before.
+- **0.8.19** Bubbles is a new picture: bubbles across the whole sidebar and twice as
+  far down it. The old one's bubbles carried a window-shaped glint.
+- **0.8.18** The selected row of the page list is see-through over sidebar art too.
+- **0.8.17** Over sidebar art, the lit row (Journals, Recent and the rest) is
+  see-through, so the picture shows through it.
+- **0.8.16** Art behind the sidebar under Aero and Aero Dark: Ley lines, Bubbles,
+  Aurora or Horizon, picked on the Theme tab, with a Text wash slider. Sidebar text
+  over the art is outlined so it stays readable. The page on the New Page button is
+  dark wherever the button is bright green.
+- **0.8.15** Nine more themes: Luna and Noir (Windows XP by day and in black), Classic
+  and Classic Night (Windows 2000's bevels), Phosphor and Amber (one-colour CRTs), Ink
+  (true black), Nord and Gruvbox. The line under the sidebar shows the page and block
+  counts and nothing else.
+- **0.8.14** The empty `contents` page that Logseq adds to every graph is no longer
+  listed, completed, searched or drawn on the map until something is written in it.
+- **0.8.13** The page graph is a map in three layouts. Constellation is alive: drag a
+  page and its links pull the rest along. Atlas gathers pages that link among
+  themselves into named islands. Orbit rings a page's links around it. Pointing at a
+  page lights its links; names appear as you zoom. It stays quick at thousands of pages.
+- **0.8.12** Seven more themes beside Dark, Light and Follow the desktop: Night Sky,
+  Atlas, Candlelight, Tidewater, Dusk, Aero and Aero Dark, picked from swatches on a
+  Theme tab in Options. Links, highlights and warnings are readable on light themes.
 - **0.8.11** The first public version: licence and notices, documents rewritten for
   someone who has never seen the project. The installer adds one launcher, the graph
   chooser, and retires the second one that opened a fixed graph.

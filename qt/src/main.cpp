@@ -5,6 +5,7 @@
 #include "settings.h"
 #include "spelling.h"
 #include "theme.h"
+#include <QTabWidget>
 #include "window.h"
 #include <QApplication>
 #include <QEvent>
@@ -196,6 +197,9 @@ int main(int argc, char **argv) {
     QString sourceDir;
     Settings settings;
     settings.load();
+    // A screenshot shows a moving picture as its still: which frame is up when the
+    // shot is taken is chance, and two shots of one thing should be the same file.
+    if (parser.isSet("screenshot")) settings.artMoves = false;
     if (parser.isSet("probe")) {
         std::printf("%s\n", qPrintable(probeFolderReport(parser.value("probe"))));
         return 0;
@@ -323,13 +327,23 @@ int main(int argc, char **argv) {
             QTimer::singleShot(0, current, [&, current, name] {  // after the dialog's own slot returns
                 QDialog *options = current->findChild<QDialog *>("options");
                 const QRect at = options ? options->geometry() : QRect();  // the client area, frame aside
+                // The dialog that comes back shows the same tab with the same control
+                // focused: a theme is picked on the Theme tab, by mouse or arrow keys,
+                // and the next pick starts from there.
+                const auto *tabs = options ? options->findChild<QTabWidget *>("optionTabs") : nullptr;
+                const int tab = tabs ? tabs->currentIndex() : 0;
+                const QString focused = options && options->focusWidget() ? options->focusWidget()->objectName() : QString();
                 Window *fresh = current->rebuilt([&, name] { applyTheme(name, desktopPalette, desktopStyle); });
                 if (!fresh) return;  // an editor could not be finished; the window says so
                 followTheme(fresh);
                 fresh->show();
                 if (options) {
                     fresh->openOptions();
-                    if (auto *again = fresh->findChild<QDialog *>("options")) again->setGeometry(QRect(at.topLeft(), again->size()));
+                    if (auto *again = fresh->findChild<QDialog *>("options")) {
+                        again->setGeometry(QRect(at.topLeft(), again->size()));
+                        if (auto *sameTabs = again->findChild<QTabWidget *>("optionTabs")) sameTabs->setCurrentIndex(tab);
+                        if (auto *same = focused.isEmpty() ? nullptr : again->findChild<QWidget *>(focused)) same->setFocus();
+                    }
                 }
                 current->setAttribute(Qt::WA_DeleteOnClose);
                 current->close();

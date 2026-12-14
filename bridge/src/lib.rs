@@ -1,7 +1,7 @@
 //! The contract between the Rust engine and the C++ Qt shell. Everything the
 //! shell knows about a graph comes through here; the shell owns no state the
 //! engine does not. Archives are read-only; directories support causal editing.
-use leyline::archive::{Archive, IndexedBlock};
+use leyline::archive::{Archive, IndexedBlock, Page};
 use leyline::file_editor::Outdent;
 use leyline::file_history::History;
 use leyline::inline;
@@ -339,6 +339,8 @@ mod ffi {
         /// (engine 0.7.23); true when the index changed.
         fn reload_page(self: &mut Graph, path: &str, database: &str) -> Result<bool>;
         fn open_graph(path: &str) -> Result<Box<Graph>>;
+        /// The pages to list, which leaves out Logseq's Contents file while nobody has
+        /// written in it (see `untouched_contents`). `page` and `resolve_page` still know it.
         fn pages(self: &Graph) -> Vec<PageInfo>;
         fn page(self: &Graph, path: &str) -> Result<PageInfo>;
         fn blocks(self: &Graph, path: &str) -> Vec<BlockInfo>;
@@ -398,7 +400,24 @@ impl PageRemoval {
     }
 }
 
-fn page_info(p: leyline::archive::Page) -> ffi::PageInfo {
+/// Logseq writes `pages/contents.md` holding one bare bullet into every graph folder it
+/// sets up, as the text of its Contents sidebar, and writes it again when it finds it gone.
+/// Until someone types in it, it is Logseq's file and not a page anyone made, so it is
+/// not listed; from its first character on it is a page like any other.
+fn untouched_contents(page: &Page, archive: &Archive) -> bool {
+    page.title.eq_ignore_ascii_case("contents")
+        && !page.journal
+        && !page.whiteboard
+        && archive
+            .source(&page.path)
+            .is_ok_and(|source| only_bare_bullets(&source))
+}
+
+fn only_bare_bullets(source: &str) -> bool {
+    source.lines().all(|line| matches!(line.trim(), "" | "-"))
+}
+
+fn page_info(p: Page) -> ffi::PageInfo {
     ffi::PageInfo {
         path: p.path,
         title: p.title,
@@ -930,6 +949,7 @@ impl Graph {
             .pages()
             .unwrap_or_default()
             .into_iter()
+            .filter(|page| !untouched_contents(page, &self.archive))
             .map(page_info)
             .collect()
     }
@@ -1288,6 +1308,50 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn only_bare_bullets_means_no_character_was_typed() {
+        // Logseq's template, the two-bullet file one real graph holds, and nested or
+        // spaced bullets are all still nothing.
+        for untouched in ["", "-", "-\n", "-\n-", "- \n\t- \n", "\r\n-\r\n"] {
+            assert!(only_bare_bullets(untouched), "{untouched:?}");
+        }
+        for written in ["- x", "-\n- [[A]]", "tags:: a\n-", "x", "- -", "--", "-\n\t- id:: 1"] {
+            assert!(!only_bare_bullets(written), "{written:?}");
+        }
+    }
+
+    #[test]
+    fn an_untouched_contents_file_is_not_listed_until_it_is_written_in() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "leyline-bridge-contents-{}-{stamp}",
+            std::process::id()
+        ));
+        fs::create_dir_all(root.join("pages")).unwrap();
+        let titles = |root: &Path| -> Vec<String> {
+            let graph = open_graph(root.to_str().unwrap()).unwrap();
+            // Hidden from the list is not gone: a link to it still finds the file.
+            assert_eq!(graph.resolve_page("contents").unwrap(), "pages/contents.md");
+            graph.pages().into_iter().map(|p| p.title).collect()
+        };
+        fs::write(root.join("pages/contents.md"), "-").unwrap();
+        fs::write(root.join("pages/Stub.md"), "-").unwrap(); // the rule is the name, not emptiness
+        fs::write(root.join("pages/Written.md"), "- [[contents]]").unwrap();
+        assert_eq!(titles(&root), ["Stub", "Written"]);
+        fs::write(root.join("pages/contents.md"), "- [[Written]]").unwrap();
+        assert_eq!(titles(&root), ["contents", "Stub", "Written"]);
+        // Logseq's page names ignore case, so a capitalised file is the same page.
+        fs::remove_file(root.join("pages/contents.md")).unwrap();
+        fs::write(root.join("pages/Contents.md"), "-\n-").unwrap();
+        let graph = open_graph(root.to_str().unwrap()).unwrap();
+        let listed: Vec<String> = graph.pages().into_iter().map(|p| p.title).collect();
+        assert_eq!(listed, ["Stub", "Written"]);
         fs::remove_dir_all(&root).unwrap();
     }
 

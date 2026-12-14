@@ -13,6 +13,7 @@ struct GraphState {
     QString filter;
     int sort = 0;
     int indexWidth = 240;
+    int layout = -1;  // the whole-graph map's layout (GraphCanvas::Mode); -1 is the one used last
 };
 
 struct Location {

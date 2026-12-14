@@ -1,0 +1,20 @@
+/* Windows 2000: one face colour, every edge a two-pixel bevel lit from the top left,
+   sunken fields, no curves and no gradients.
+   A theme that names this sheet gives every ink between at-signs a value. */
+QMainWindow { background: @face@; }
+QPushButton[checkable="false"], QToolButton#pagesSection, QToolButton#pinCurrent, QToolButton#newPage {
+    color: @ink@; background: @face@; border: 2px solid; border-color: @hi@ @shadow@ @shadow@ @hi@;
+    border-radius: 0; padding: 3px 10px; }
+QPushButton[checkable="false"]:pressed, QToolButton#pagesSection:pressed, QToolButton#newPage:pressed {
+    border-color: @shadow@ @hi@ @hi@ @shadow@; }
+#pageGraph QToolButton:checked { color: #ffffff; background: @sel@; border: 2px solid; border-color: @shadow@ @hi@ @hi@ @shadow@; }
+QLineEdit { background: @field@; border: 2px solid; border-color: @shadow@ @hi@ @hi@ @shadow@; border-radius: 0; padding: 2px 4px; }
+QListWidget { background: @field@; border: 2px solid; border-color: @shadow@ @hi@ @hi@ @shadow@; }
+QListWidget::item:selected { color: #ffffff; background: @sel@; }
+QTabBar#pageTabs::tab { color: @ink@; background: @face@; padding: 3px 12px; margin-top: 3px;
+    border: 2px solid; border-color: @hi@ @shadow@ @face@ @hi@; }
+QTabBar#pageTabs::tab:selected { margin-top: 0; padding-bottom: 6px; }
+QScrollBar:vertical { background: @track@; width: 17px; margin: 0; }
+QScrollBar::handle:vertical { min-height: 32px; background: @face@; border: 2px solid; border-color: @hi@ @shadow@ @shadow@ @hi@; }
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
+QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; }

@@ -81,12 +81,12 @@ void TabBar::paintEvent(QPaintEvent *event) {
     QPainter painter(this);
     if (currentIndex() >= 0) {
         const QRect rect = tabRect(currentIndex());
-        painter.fillRect(QRect(rect.left() + 5, rect.bottom() - 2, rect.width() - 10, 3), QColor("#75b4ee"));
+        painter.fillRect(QRect(rect.left() + 5, rect.bottom() - 2, rect.width() - 10, 3), primaryMark_);
     }
     if (secondary_ >= 0 && secondary_ < count()) {
         const QRect rect = tabRect(secondary_);
         // Two adjacent markers remain visible if the same tab occupies both panes.
         const int y = rect.bottom() - (secondary_ == currentIndex() ? 6 : 2);
-        painter.fillRect(QRect(rect.left() + 5, y, rect.width() - 10, 3), QColor("#91cbb4"));
+        painter.fillRect(QRect(rect.left() + 5, y, rect.width() - 10, 3), secondaryMark_);
     }
 }

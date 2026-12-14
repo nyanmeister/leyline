@@ -10,9 +10,19 @@ struct Settings {
     double fontSize = 12.0;
     int columnWidth = 860;
     bool smoothScrolling = true;  // wheel notches and paging glide; precise devices never do
-    // dark, light or system (asked 2026-10-27). Dark is the default on every desktop:
-    // a light desktop gets the built-in dark palette unless this says otherwise.
+    // dark, light, system (asked 2026-10-27) or the name of a theme's folder (theme.h).
+    // Dark is the default on every desktop: a light desktop gets the built-in dark
+    // palette unless this says otherwise.
     QString theme = "dark";
+    // Art behind the sidebar under a theme that has some (backdrop.h): the name of one
+    // of the theme's pictures or "none"; and how much of the page's colour is laid over it behind text,
+    // 0 to 100 (0 leaves the outline alone to keep text readable).
+    QString backdrop = "leylines";
+    int textWash = 65;
+    // Whether a picture that is an animation plays (asked 2026-12-13). Off, it shows
+    // as its still.
+    bool artMoves = true;
+    bool artUnfocused = false;  // keep a visible sidebar moving when another program has focus
     // Whole-interface scale (asked 2026-10-30, "DPI + font settings"): 0 follows the
     // desktop, else a factor Qt reads once at start (QT_SCALE_FACTOR), so a change
     // relaunches Leyline on the same graph and view.
@@ -64,14 +74,18 @@ private:
     Settings settings_;
 };
 
-// The Options dialog (asked 2026-10-27, mockup A): theme, text, reading and spelling,
-// the everyday settings beside the Advanced switches. Saves on every change.
+// The Options dialog (asked 2026-10-27, mockup A): the everyday settings beside the
+// Advanced switches, on three tabs: General (text, reading, math, spelling), Theme
+// and Keys. Saves on every change.
 class OptionsDialog : public QDialog {
     Q_OBJECT
 public:
     explicit OptionsDialog(Settings settings, QWidget *parent = nullptr);
 signals:
     void changed(const Settings &settings);
+    // The themes folder was read again and the theme in use is still there, perhaps
+    // changed: it wants applying again. (A theme that is gone arrives as a change to dark.)
+    void themesReloaded();
 private:
     Settings settings_;
 };

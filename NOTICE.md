@@ -21,6 +21,39 @@ were generated with OpenAI's image model at the owner's direction, picked by him
 from several candidates, and prepared for use by Codex. They are distributed
 with the program under the same licence as the code.
 
+The sidebar pictures live in their theme folders. For Amber, Codex drew Plotter
+and animated its satellite (`qt/lab/plotter.svg` and `qt/lab/plotter.sh`).
+Field Station (`qt/themes/amber/field-station.png`) was generated with OpenAI's
+image model to Codex's brief and prepared for the sidebar by Codex.
+
+For Aero and Aero Dark, Bubbles, Aurora and Horizon
+(`bubbles.png`, `aurora.png`, `horizon.png`) were generated with OpenAI's image
+model at the owner's direction, then scaled and faded for the sidebar by Claude.
+The optional Bubbles in Motion renderer (`qt/lab/bubbles.rs`) was written by
+Codex. It draws the glass, reflections and light shafts procedurally.
+Zeal (`qt/themes/aero/zeal.png`, a day scene, and `qt/themes/aero-dark/zeal.png`, a
+night one) was generated with OpenAI's image model to Claude's brief, then cut and
+faded for the sidebar by Claude.
+Ley lines (`leylines.svg` and the PNG made from it) was drawn by Claude. The three
+pictures of the Scriptorium theme (`qt/themes/scriptorium/`: `niche.png`,
+`carved.png`, `shelf.png`) were generated with OpenAI's image model to Claude's
+brief, then scaled and faded for the sidebar, and their candle flames set moving
+(`qt/lab/flame.sh`), by Claude. Soundings (`qt/themes/tidewater/soundings.png`)
+was generated with OpenAI's image model to Codex's brief, then prepared for the
+sidebar and its diving bell's lamp set moving by Codex. Glass Depths
+(`qt/themes/aero-dark/glass-depths.png`) was generated with OpenAI's image model
+to Codex's brief and prepared for the sidebar by Codex. Computer Terminal
+(`qt/themes/phosphor/computer-terminal.png`) is drawn by a program written by
+Codex (`qt/lab/digital-rain/`), its characters taken from Noto Sans CJK. The three
+Starfield pictures of the Night Sky theme (`qt/themes/night-sky/`: `deep.png`,
+`calm.png`, `lush.png`) and the Sunset of the Dusk theme
+(`qt/themes/dusk/sunset.png`) are drawn by programs written by Claude
+(`qt/lab/starfield.py`, `qt/lab/sunset.py`), the stars' twinkle and the water's
+shimmer set moving as animated PNGs; no image model was used. Codex wrote
+`qt/lab/nebula.cpp` to draw the animated clouds and stars of Noir's Nebula,
+Candlelight's Cinder and Dusk's Veil. All are distributed under the same
+licence as the code.
+
 ## Third-party material in this repository
 
 | What | Where | Licence |
@@ -28,6 +61,8 @@ with the program under the same licence as the code.
 | Source Sans 3 (Adobe) | `qt/fonts/SourceSans3-*.otf` | SIL Open Font License 1.1, `qt/fonts/LICENSE-SourceSans3.md` |
 | American English Hunspell dictionary (SCOWL) | `qt/dictionaries/en_US.*` | SCOWL's licence and the affix file's BSD licence, `qt/dictionaries/LICENSE-en_US.txt` |
 | KaTeX fonts, embedded at build time through the `ratex-katex-fonts` crate | not in the tree | SIL Open Font License 1.1, `qt/fonts/LICENSE-KaTeX-fonts.txt` |
+| The Nord colour palette (Sven Greb, github.com/nordtheme/nord) | colour values of the Nord theme in `qt/src/theme.cpp` | MIT |
+| The Gruvbox colour palette (morhetz, github.com/morhetz/gruvbox) | colour values of the Gruvbox theme in `qt/src/theme.cpp` | MIT/X11 |
 
 These keep their own licences; this notice does not relicense them.
 

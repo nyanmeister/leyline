@@ -306,7 +306,7 @@ void OutlineView::paintAdvancedControl(QPainter &p, const Row &r, int rowTop) {
     p.setRenderHint(QPainter::Antialiasing);
     p.setPen(QPen(theme_.goldEdge, 1));
     p.setBrush(theme_.goldBg);
-    p.drawRoundedRect(pill, 6, 6);
+    p.drawRoundedRect(pill, corner(6), corner(6));
     p.setPen(theme_.goldText);
     p.setFont(label);
     p.drawText(pill, Qt::AlignCenter, text);
@@ -1246,19 +1246,19 @@ void OutlineView::paintEvent(QPaintEvent *) {
             const int left = g.left + rows_[start].depth * indent_ - 4;
             p.setPen(QPen(theme_.rule, 1));
             p.setBrush(theme_.embed);
-            p.drawRoundedRect(QRect(left, cardTop, g.left + g.column - left + 8, cardBottom - cardTop), 6, 6);
+            p.drawRoundedRect(QRect(left, cardTop, g.left + g.column - left + 8, cardBottom - cardTop), corner(6), corner(6));
         }
         if (r.highlight || i == findCurrent_.row ||
             (i >= selLo && i <= selHi && r.kind == RowKind::Block && r.embed.isEmpty())) {
             p.setPen(Qt::NoPen);
             p.setBrush(theme_.highlight);
-            p.drawRoundedRect(QRect(g.left - 6, y, g.column + 12, h), 4, 4);
+            p.drawRoundedRect(QRect(g.left - 6, y, g.column + 12, h), corner(4), corner(4));
         } else if (editor_ && r.id == editorId_) {
             // From this block's bullet to the column edge, in the editor's own tint.
             const int left = g.left + r.depth * indent_;
             p.setPen(Qt::NoPen);
             p.setBrush(theme_.edit);
-            p.drawRoundedRect(QRect(left - 2, y, g.left + g.column - left + 8, h), 4, 4);
+            p.drawRoundedRect(QRect(left - 2, y, g.left + g.column - left + 8, h), corner(4), corner(4));
         }
         if (r.kind == RowKind::Block) {
             int cx = g.left + r.depth * indent_ + bulletCol_ / 2;
@@ -1278,6 +1278,15 @@ void OutlineView::paintEvent(QPaintEvent *) {
                 p.setPen(Qt::NoPen);
                 p.setBrush(theme_.bullet);
                 p.drawEllipse(QPointF(cx, cy), 2.0, 2.0);
+            } else if (theme_.glossy) {
+                // An orb lit from the upper left, big enough for the light to show.
+                QRadialGradient orb(QPointF(cx - 1.2, cy - 1.4), 5.2);
+                orb.setColorAt(0, Qt::white);
+                orb.setColorAt(0.35, theme_.bullet.lighter(125));
+                orb.setColorAt(1, theme_.bullet.darker(150));
+                p.setPen(QPen(theme_.bullet.darker(140), 0.6));
+                p.setBrush(orb);
+                p.drawEllipse(QPointF(cx, cy), 3.8, 3.8);
             } else {
                 p.setPen(Qt::NoPen);
                 p.setBrush(theme_.bullet);
@@ -1421,7 +1430,7 @@ void OutlineView::paintChips(QPainter &p, Row &r, int x, int y) {
             p.setPen(QPen(theme_.accent, 1));
             p.setBrush(theme_.refBg);
         }
-        p.drawRoundedRect(QRectF(rect).adjusted(0.5, 0.5, -0.5, -0.5), h / 2.0, h / 2.0);
+        p.drawRoundedRect(QRectF(rect).adjusted(0.5, 0.5, -0.5, -0.5), corner(h / 2.0), corner(h / 2.0));
         p.setPen(add ? theme_.muted : theme_.link);
         p.drawText(rect, Qt::AlignCenter, text);
         r.chips.push_back({rect, text, add});

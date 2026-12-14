@@ -26,7 +26,8 @@ first platform and Windows 10/11 the second.
   Linked references under every page, unlinked ones on request.
 - **Completes names** after `[[` and `#`, aliases included.
 - **Tabs, two panes, a graph view** of one page's neighbourhood or of the whole
-  graph, Recent and Pinned pages (pins are the graph's own favourites, so
+  graph as a live map (drag pages about, see related pages gather into islands,
+  or ring a page's links around it), Recent and Pinned pages (pins are the graph's own favourites, so
   Logseq sees them too).
 - **TeX math** with Logseq's delimiters (`$x$`, `$$x$$`), typeset in the page
   without a browser or a TeX installation, drawn under the caret while you
@@ -41,8 +42,12 @@ first platform and Windows 10/11 the second.
   until it can. Earlier versions of a page can be recovered.
 - **Several machines.** Two computers can edit one graph at the same time over
   an SSH forward; text typed on both converges.
-- **Dark by default**, with a theme switch, rebindable keys and an interface
-  scale. Press `?` in the program for the keys.
+- **Dark by default**, with twenty themes to pick from (flat ones, glossy
+  Aero and Windows XP looks by day and by night, bevelled Windows 2000, two
+  one-colour CRTs, Nord and Gruvbox), art behind the sidebar on the Aero
+  pair and on Scriptorium, whose candle flickers while you write, rebindable keys and an interface scale. A theme is a small text file in a
+  folder in your themes folder, so you can change any of them or make your own from the Theme tab of Options
+  ([docs/themes.md](docs/themes.md)). Press `?` in the program for the keys.
 
 What it does not do yet (queries, among other things) is in
 [docs/roadmap.md](docs/roadmap.md).
@@ -119,6 +124,7 @@ packaging/install-user.sh target/release/leyline
 | [docs/file-editing.md](docs/file-editing.md) | every editing key and rule, recovery, and setting up a second machine |
 | [qt/README.md](qt/README.md) | how the shell is put together, TeX math in detail, the test suites |
 | [qt/CHANGELOG.md](qt/CHANGELOG.md) | what each version added |
+| [docs/themes.md](docs/themes.md) | making a theme of your own, the theme file, art behind the sidebar |
 | [docs/markdown-staging.md](docs/markdown-staging.md) | read-only SQLite archives of a graph |
 | [packaging/windows/README.md](packaging/windows/README.md) | building on Windows and what the portable zip contains |
 | [docs/testing.md](docs/testing.md) | engine tests, the parser fuzzer, benchmarks |

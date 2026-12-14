@@ -22,7 +22,9 @@
 #include <QSignalBlocker>
 #include <QScopedValueRollback>
 #include <QScrollBar>
+#include <QSettings>
 #include <QSplitter>
+#include <QStackedWidget>
 #include <QTimer>
 #include <QToolButton>
 #include <QVBoxLayout>
@@ -31,6 +33,23 @@
 #include <functional>
 
 namespace {
+// Length-prefix the source: filenames may themselves contain punctuation.
+QString edgeKey(const GraphEdge &edge) {
+    return "E:" + QString::number(edge.sourcePage.size()) + ":" + edge.sourcePage + edge.targetPage;
+}
+// The map's layouts in the order of GraphCanvas::Mode, and where the one used last is kept.
+struct MapLayout {
+    const char *name, *title, *tip;
+};
+const MapLayout mapLayouts[3] = {
+    {"graphLayoutConstellation", "Constellation", "Alive: drag a page and its links pull the rest along"},
+    {"graphLayoutAtlas", "Atlas",
+     "Pages that link among themselves gather into islands; the links between two islands are one line. Drag a page, or an "
+     "island by its ground"},
+    {"graphLayoutOrbit", "Orbit", "A click puts a page in the middle: its links ring it, theirs ring those"},
+};
+const char lastLayoutKey[] = "graph/layout";
+
 class RelationScene : public QGraphicsScene {
 public:
     std::function<void(const QString &)> centerPage, newTab;
@@ -127,9 +146,14 @@ GraphView::GraphView(Engine &engine, const Theme &theme, const QFont &font, QWid
     });
     indexToggle_->setCheckable(true);
     indexToggle_->setToolTip("Show or hide the graph's searchable page index");
-    auto *hint = new QLabel("Drag to pan · Ctrl+wheel to zoom");
-    hint->setWordWrap(true);
-    tools->addWidget(hint, 1);
+    for (int i = 0; i < 3; ++i) {
+        layoutButtons_[i] = tool(mapLayouts[i].title, mapLayouts[i].name, [this, i] { setMapLayout(i, true); });
+        layoutButtons_[i]->setCheckable(true);
+        layoutButtons_[i]->setToolTip(mapLayouts[i].tip);
+    }
+    hint_ = new QLabel;
+    hint_->setWordWrap(true);
+    tools->addWidget(hint_, 1);
     layout->addLayout(tools);
 
     auto *scene = new RelationScene;
@@ -150,7 +174,25 @@ GraphView::GraphView(Engine &engine, const Theme &theme, const QFont &font, QWid
     view_->setTransformationAnchor(QGraphicsView::AnchorUnderMouse);
     view_->setToolTip("Click a connection for source blocks; double-click a page to center it; middle-click to open a tab.");
     for (auto *bar : {view_->horizontalScrollBar(),view_->verticalScrollBar()})
-        connect(bar, &QScrollBar::valueChanged, this, [this] { refreshLabels(); emit viewChanged(); });
+        connect(bar, &QScrollBar::valueChanged, this, [this] { emit viewChanged(); });
+    // The whole graph is drawn by the map; the scene above serves the view around one page.
+    map_ = new GraphCanvas(theme_);
+    map_->setObjectName("graphMap");
+    map_->setFont(font_);
+    canvasStack_ = new QStackedWidget;
+    canvasStack_->addWidget(view_);
+    canvasStack_->addWidget(map_);
+    connect(map_, &GraphCanvas::pageSelected, this, [this](int page) {
+        selectRelation(page >= 0 ? "P:" + mapPages_[page].key : QString());
+        emit viewChanged();
+    });
+    connect(map_, &GraphCanvas::tieSelected, this, [this](int tie) {
+        selectRelation(edgeKey(edges_[tieEdge_[tie]]));
+        emit viewChanged();
+    });
+    connect(map_, &GraphCanvas::pageActivated, this, [this](int page) { emit pageRequested(mapPages_[page].key, {}); });
+    connect(map_, &GraphCanvas::pageMiddleClicked, this, [this](int page) { emit newTabRequested(mapPages_[page].key); });
+    connect(map_, &GraphCanvas::viewMoved, this, [this] { emit viewChanged(); });
 
     auto *details = new QWidget;
     auto *detailLayout = new QVBoxLayout(details);
@@ -180,7 +222,7 @@ GraphView::GraphView(Engine &engine, const Theme &theme, const QFont &font, QWid
     detailLayout->addWidget(evidence_);
     auto *split = new QSplitter(Qt::Vertical);
     split->setChildrenCollapsible(false);
-    split->addWidget(view_);
+    split->addWidget(canvasStack_);
     split->addWidget(details);
     split->setSizes({500, 220});
     indexPanel_=new QWidget;
@@ -207,10 +249,7 @@ GraphView::GraphView(Engine &engine, const Theme &theme, const QFont &font, QWid
     connect(sort_, &QComboBox::currentIndexChanged, this, [this] { filterIndex(); emit viewChanged(); });
     connect(index_, &QListWidget::currentItemChanged, this, [this](QListWidgetItem *item) {
         if (!item) return;
-        const QString key="P:"+item->data(Qt::UserRole).toString();
-        QSignalBlocker blocker(scene_); scene_->clearSelection();
-        if (auto *node=nodes_.value(key)) node->setSelected(true);
-        selectRelation(key); emit viewChanged();
+        selectRelation("P:"+item->data(Qt::UserRole).toString()); emit viewChanged();
     });
     connect(index_, &QListWidget::itemActivated, this, [this](QListWidgetItem *item) {
         emit pageRequested(item->data(Qt::UserRole).toString(),{});
@@ -222,7 +261,7 @@ GraphView::GraphView(Engine &engine, const Theme &theme, const QFont &font, QWid
         QString page = center_->itemData(index).toString();
         if (!page.isEmpty() && page != page_) emit centerRequested(page);
     });
-    connect(journals_, &QCheckBox::toggled, this, [this] { rebuild(); refreshLabels(); emit viewChanged(); });
+    connect(journals_, &QCheckBox::toggled, this, [this] { rebuild(); emit viewChanged(); });
     connect(scene_, &QGraphicsScene::selectionChanged, this, [this] {
         auto items = scene_->selectedItems();
         selectRelation(items.isEmpty() ? QString() : items.first()->data(0).toString());
@@ -241,7 +280,19 @@ GraphView::GraphView(Engine &engine, const Theme &theme, const QFont &font, QWid
     // after every widget used by eventFilter exists.
     view_->installEventFilter(this);
     view_->viewport()->installEventFilter(this);
+    map_->installEventFilter(this);
     index_->viewport()->installEventFilter(this);
+}
+
+// Shows the map in one of its layouts. A choice made by hand is remembered for the
+// next graph opened; one restored with a saved view is not.
+void GraphView::setMapLayout(int layout, bool remember) {
+    layout = std::clamp(layout, 0, 2);
+    for (int i = 0; i < 3; ++i) layoutButtons_[i]->setChecked(i == layout);
+    map_->setMode(GraphCanvas::Mode(layout));
+    if (!remember) return;
+    QSettings(QSettings::IniFormat, QSettings::UserScope, "leyline", "leyline").setValue(lastLayoutKey, layout);
+    emit viewChanged();
 }
 
 QString GraphView::title(const QString &path) const {
@@ -255,6 +306,7 @@ GraphView::~GraphView() {
     rebuilding_=true;
     view_->removeEventFilter(this);
     view_->viewport()->removeEventFilter(this);
+    map_->removeEventFilter(this);
     index_->viewport()->removeEventFilter(this);
     disconnect(scene_, nullptr, this, nullptr);
     delete scene_;
@@ -281,7 +333,22 @@ void GraphView::setPage(const QString &page, const GraphState &saved) {
     centerLabel_->setVisible(!whole); center_->setVisible(!whole);
     indexToggle_->setVisible(whole); indexPanel_->setVisible(whole && saved.indexVisible);
     exploreLocal_->setVisible(whole);
+    for (auto *button : layoutButtons_) button->setVisible(whole);
+    hint_->setText(whole ? "Drag a page to move it · drag the background to pan · wheel to zoom" : "Drag to pan · Ctrl+wheel to zoom");
+    canvasStack_->setCurrentWidget(whole ? static_cast<QWidget *>(map_) : view_);
     if (whole && saved.indexVisible) horizontal_->setSizes({indexWidth_,std::max(1,horizontal_->width()-indexWidth_)});
+    const auto revision = ++revision_;
+    if (whole) {
+        // The layout comes with the saved view, else it is the one chosen last.
+        const int last = QSettings(QSettings::IniFormat, QSettings::UserScope, "leyline", "leyline").value(lastLayoutKey, 0).toInt();
+        setMapLayout(saved.layout >= 0 ? saved.layout : last, false);
+        rebuild();
+        const bool known = saved.selected.startsWith("P:") ? pageIds_.contains(saved.selected.mid(2)) : edgeIds_.contains(saved.selected);
+        if (known) selectRelation(saved.selected);
+        if (saved.positioned) map_->setView(saved.center, saved.zoom);
+        emit viewChanged();
+        return;
+    }
     rebuild();
     for (auto *item : scene_->items()) {
         if (!saved.selected.isEmpty() && item->data(0).toString() == saved.selected &&
@@ -290,39 +357,38 @@ void GraphView::setPage(const QString &page, const GraphState &saved) {
             break;
         }
     }
-    const auto revision = ++revision_;
     QTimer::singleShot(0, this, [this, revision, saved] {
         if (revision != revision_) return;
-        if (!saved.positioned && page_.isEmpty()) { fit(); emit viewChanged(); return; }
         const qreal scale = saved.positioned ? saved.zoom :
             std::min<qreal>(1, std::max<qreal>(.35, (view_->viewport()->width() - 10) / 1100.));
         view_->setTransform(QTransform::fromScale(scale, scale));
         if (saved.positioned) view_->centerOn(saved.center);
         else view_->centerOn(550, view_->viewport()->height() / (2 * scale));
-        refreshLabels();
         emit viewChanged();
     });
 }
 
 GraphState GraphView::state() const {
-    GraphState state{journals_->isChecked(), selected_, view_->transform().m11(),
-                     view_->mapToScene(view_->viewport()->rect().center()), true};
+    const bool whole = page_.isEmpty();
+    GraphState state{journals_->isChecked(), selected_, whole ? map_->viewScale() : view_->transform().m11(),
+                     whole ? map_->viewCentre() : view_->mapToScene(view_->viewport()->rect().center()), true};
     state.indexVisible=indexToggle_->isChecked(); state.filter=filter_->text();
     state.sort=sort_->currentIndex(); state.indexWidth=indexWidth_;
+    state.layout=int(map_->mode());
     return state;
 }
 void GraphView::fit() {
-    if (!scene_->sceneRect().isEmpty()) view_->fitInView(scene_->sceneRect(),Qt::KeepAspectRatio);
-    refreshLabels();
+    if (page_.isEmpty()) map_->fit();
+    else if (!scene_->sceneRect().isEmpty()) view_->fitInView(scene_->sceneRect(),Qt::KeepAspectRatio);
 }
 void GraphView::setHistoryAvailable(bool back, bool forward) { history_->setAvailable(back, forward); history_->raise(); }
-void GraphView::focusCanvas() { view_->setFocus(); }
-void GraphView::setDocumentFont(const QFont &font) { font_ = font; setFont(font); }
+void GraphView::focusCanvas() { if (page_.isEmpty()) map_->setFocus(); else view_->setFocus(); }
+void GraphView::setDocumentFont(const QFont &font) { font_ = font; setFont(font); map_->setFont(font); }
 void GraphView::zoom(qreal factor) {
+    if (page_.isEmpty()) { map_->zoomBy(factor); return; }
     const qreal current = view_->transform().m11();
     view_->scale(std::clamp(current * factor, .15, 3.) / current,
                  std::clamp(current * factor, .15, 3.) / current);
-    refreshLabels();
     emit viewChanged();
 }
 
@@ -347,14 +413,14 @@ bool GraphView::eventFilter(QObject *watched, QEvent *event) {
     if (event->type() == QEvent::KeyPress) {
         auto *key = static_cast<QKeyEvent *>(event);
         QWidget *focus = QApplication::focusWidget();
-        if (key->key() == Qt::Key_Backspace && (focus == view_ || focus == view_->viewport()) &&
+        if (key->key() == Qt::Key_Backspace && (focus == view_ || focus == view_->viewport() || focus == map_) &&
             (key->modifiers() == Qt::NoModifier || key->modifiers() == Qt::ShiftModifier)) {
             if (key->modifiers() == Qt::ShiftModifier) emit forwardRequested();
             else emit backRequested();
             return true;
         }
     }
-    if (event->type() == QEvent::Wheel) {
+    if (event->type() == QEvent::Wheel && watched != map_) {  // the map zooms on a plain wheel, itself
         auto *wheel = static_cast<QWheelEvent *>(event);
         if (wheel->modifiers() == Qt::ControlModifier) {
             zoom(wheel->angleDelta().y() > 0 ? 1.2 : 1 / 1.2);
@@ -397,7 +463,8 @@ void GraphView::rebuild() {
     QScopedValueRollback<bool> rebuilding(rebuilding_,true);
     QSignalBlocker block(scene_);
     scene_->clear();
-    nodes_.clear(); edgeItems_.clear(); edges_.clear(); edgeIds_.clear(); degrees_.clear();
+    edges_.clear(); edgeIds_.clear(); degrees_.clear();
+    pageIds_.clear(); tieEdge_.clear(); edgeTie_.clear();
     relations_.clear();
     selected_.clear();
     evidence_->clear();

@@ -1014,6 +1014,7 @@ void Reader::render(bool keepScroll) {
                 next.graph.journals = next.rightGraph.journals = current.journals;
                 next.graph.indexVisible=next.rightGraph.indexVisible=current.indexVisible;
                 next.graph.indexWidth=next.rightGraph.indexWidth=current.indexWidth;
+                next.graph.layout=next.rightGraph.layout=current.layout;
                 go(next);
             });
             connect(graph_, &GraphView::pageRequested, this, [this](const QString &path, const QString &block) {
