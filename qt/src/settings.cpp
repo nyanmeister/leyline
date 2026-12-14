@@ -48,8 +48,17 @@ void Settings::load() {
     interfaceScale = s.value("interface/scale", interfaceScale).toDouble();
     smoothScrolling = s.value("reading/smoothScrolling", smoothScrolling).toBool();
     theme = s.value("look/theme", theme).toString();
-    if (!isTheme(theme)) theme = "dark";
     backdrop = s.value("look/backdrop", backdrop).toString();
+    if (!isTheme(theme)) {
+        if (theme == "candlelight" && isTheme("scriptorium")) {
+            // The picture setting is shared. Even an unrelated name selected
+            // Cinder, the only picture Candlelight offered besides None.
+            theme = "scriptorium";
+            if (backdrop != "none") backdrop = "cinder";
+        } else {
+            theme = "dark";
+        }
+    }
     textWash = qBound(0, s.value("look/textWash", textWash).toInt(), 100);
     artMoves = s.value("look/artMoves", artMoves).toBool();
     artUnfocused = s.value("look/artUnfocused", artUnfocused).toBool();
@@ -604,7 +613,7 @@ OptionsDialog::OptionsDialog(Settings settings, QWidget *parent) : QDialog(paren
     if (!themeNoteForNextDialog.isEmpty()) notes << themeNoteForNextDialog;
     themeNoteForNextDialog.clear();
     if (const QStringList problems = themeProblems(); !problems.isEmpty()) {
-        notes << "Can't use these folders as themes:";
+        notes << "Theme and artwork problems:";
         notes << problems.mid(0, 6);
         if (problems.size() > 6) notes << QString("and %1 more").arg(problems.size() - 6);
     }

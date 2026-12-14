@@ -15,7 +15,25 @@ The program is not code-signed, so the first start of a downloaded copy shows
 
 Needs Windows 10 version 1809 or newer, 64-bit, not S mode.
 
-To update, close Leyline and replace the folder's contents with the new zip's.
+To update or switch editions, close Leyline and unzip into a fresh folder.
+This keeps an older copy of the bundled artwork from carrying over into Lite.
+
+Sidebar artwork
+---------------
+Full and Lite have the same program and palettes. Full also includes the
+sidebar-art folder beside leyline-qt.exe. Both editions use your own themes
+and any artwork you have installed.
+
+Choose a theme's artwork pack or the pack with all pictures at
+https://github.com/nyanmeister/leyline/releases/tag/v@VERSION@
+
+1. In Options > Theme, click Open themes folder.
+2. Open the downloaded ZIP. Drag its sidebar-art folder into the themes
+   folder. Merge folders if asked. The packs contain only pictures.
+3. Click Reload themes. Pick a picture or choose None.
+
+For example, Noir's picture goes at
+%LOCALAPPDATA%\leyline\themes\sidebar-art\noir\nebula.png.
 
 Where it keeps things
 ---------------------

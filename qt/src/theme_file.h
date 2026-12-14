@@ -1,7 +1,6 @@
 // A theme as a file a person can write: a folder holding theme.ini and, for art behind
-// the sidebar, its pictures. The themes Leyline ships are such folders too (qt/themes,
-// compiled in as originals and written from there into the themes folder of Leyline's
-// data); a user's own sit in that folder beside them.
+// the sidebar, optional pictures. Leyline ships the definitions in the binary.
+// theme.cpp also resolves pictures from separate sidebar-art packs.
 // docs/themes.md is the reference for the format.
 //
 //   name = Dusk
@@ -23,7 +22,7 @@
 #include <utility>
 
 // A picture for behind the sidebar: its name in settings and its title in the picker.
-// The file is <token>.png in the theme's folder.
+// The file is <token>.png in the theme's folder or a pack.
 struct BackdropChoice {
     QString token, title;
     bool operator==(const BackdropChoice &other) const { return token == other.token && title == other.title; }

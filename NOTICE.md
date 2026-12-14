@@ -51,7 +51,7 @@ Starfield pictures of the Night Sky theme (`qt/themes/night-sky/`: `deep.png`,
 (`qt/lab/starfield.py`, `qt/lab/sunset.py`), the stars' twinkle and the water's
 shimmer set moving as animated PNGs; no image model was used. Codex wrote
 `qt/lab/nebula.cpp` to draw the animated clouds and stars of Noir's Nebula,
-Candlelight's Cinder and Dusk's Veil. All are distributed under the same
+Scriptorium's Cinder and Dusk's Veil. All are distributed under the same
 licence as the code.
 
 ## Third-party material in this repository
@@ -61,10 +61,34 @@ licence as the code.
 | Source Sans 3 (Adobe) | `qt/fonts/SourceSans3-*.otf` | SIL Open Font License 1.1, `qt/fonts/LICENSE-SourceSans3.md` |
 | American English Hunspell dictionary (SCOWL) | `qt/dictionaries/en_US.*` | SCOWL's licence and the affix file's BSD licence, `qt/dictionaries/LICENSE-en_US.txt` |
 | KaTeX fonts, embedded at build time through the `ratex-katex-fonts` crate | not in the tree | SIL Open Font License 1.1, `qt/fonts/LICENSE-KaTeX-fonts.txt` |
-| The Nord colour palette (Sven Greb, github.com/nordtheme/nord) | colour values of the Nord theme in `qt/src/theme.cpp` | MIT |
-| The Gruvbox colour palette (morhetz, github.com/morhetz/gruvbox) | colour values of the Gruvbox theme in `qt/src/theme.cpp` | MIT/X11 |
+| The [Nord colour palette](https://github.com/nordtheme/nord) (Sven Greb) | `qt/themes/nord/theme.ini` | [MIT](https://github.com/nordtheme/nord/blob/develop/license) |
+| The [Gruvbox colour palette](https://github.com/morhetz/gruvbox) (morhetz) | `qt/themes/gruvbox/theme.ini` | [MIT/X11](https://github.com/morhetz/gruvbox#license) |
 
 These keep their own licences; this notice does not relicense them.
+
+### Palette notices
+
+Nord — Copyright (c) 2016-present Sven Greb <development@svengreb.de> (https://www.svengreb.de)
+
+Gruvbox — [morhetz](https://github.com/morhetz/gruvbox/blob/master/colors/gruvbox.vim)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
 
 ## What a build links
 

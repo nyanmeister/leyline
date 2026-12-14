@@ -190,7 +190,7 @@ private:
 
 int main(int argc, char **argv) {
 	if (argc == 2 && QByteArray(argv[1]) == "--version") {
-		std::puts("leyline-bubbles-lab 0.1.1");
+		std::puts("leyline-bubbles-lab 0.1.2");
 		return 0;
 	}
 	QString root = qEnvironmentVariable("XDG_DATA_HOME");
@@ -234,11 +234,12 @@ int main(int argc, char **argv) {
 	const QString local = root + folder;
 	const QString art = local + (QFile::exists(local + "/bubbles-motion.png") ? "/bubbles-motion.png" : "/bubbles.png");
 	const QString copy = temp.filePath("XDG_DATA_HOME") + folder + "/bubbles.png";
-	if (QFile::exists(art) && QFile::exists(copy)) {
-		if (!QFile::rename(copy, temp.filePath("original.png")) || !QFile::copy(art, copy)) {
+	if (QFile::exists(art)) {
+		if (!QFile::copy(art, copy)) {
 			std::fprintf(stderr, "Cannot copy Bubbles into the temporary theme\n");
 			return 1;
 		}
+		reloadThemes();
 	}
 	const Theme theme = themeFromPalette();
 	const QString graph = temp.filePath("Tide Pool");

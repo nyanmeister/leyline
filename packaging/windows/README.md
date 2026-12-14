@@ -1,8 +1,8 @@
 # Building Leyline on Windows
 
 The Windows build is native: MSVC, Qt 6 and Rust on a Windows 10 or 11 machine, through
-the same CMake project as Linux. `build.ps1 -Deploy` also makes the portable zip that is
-attached to releases.
+the same CMake project as Linux. `build.ps1 -Deploy` makes both portable ZIPs and
+the cross-platform sidebar artwork packs.
 
 ## What the machine needs
 
@@ -30,14 +30,32 @@ powershell -NoProfile -ExecutionPolicy Bypass -File packaging\windows\verify.ps1
 ```
 
 `build.ps1` configures into `build-win\` in the checkout, builds, and refuses to go on
-unless the built exe reports the version the source says. With `-Deploy` it fills
-`..\dist\leyline-qt\` (beside the checkout; `-Dist` says otherwise) and writes
-`leyline-qt-win64-<version>.zip` and its `.sha256` there.
+unless the built exe reports the version the source says. With `-Deploy` it rebuilds
+the staging folder `..\dist\leyline-qt\` and leaves the Full deployment there.
+Use `-Dist` to choose another output directory. Publish `SHA256SUMS` and the ZIPs
+listed in it, all from that same run, in the output directory.
 
-`verify.ps1` runs the two Qt suites offscreen and the engine tests, then asks the packaged
-exe for `--version` and `--spelling` and lists the packaged files.
+- `leyline-qt-win64-lite-<version>.zip` includes all the palettes.
+- `leyline-qt-win64-full-<version>.zip` adds the `sidebar-art\` folder to those
+  exact files. The executable is built and signed (if requested) once.
+- `leyline-art-<theme>-<version>.zip` contains only the PNGs under
+  `sidebar-art/<theme>/`. The `all` pack combines every theme. Extracting it
+  beside the Lite executable gives the same files as Full. To install artwork
+  for one user, extract into the themes folder as described in
+  [the packaged instructions](zip/README.txt).
 
-## What is in the zip
+`verify.ps1` runs the two Qt suites offscreen and the engine and bridge tests,
+checks the release hashes, asks the staged exe for `--version` and `--spelling`
+and lists the packaged files. Pass the same `-Dist` as in the build.
+
+To make just the artwork packs and their checksums on any host with CMake
+3.20 or newer, run this from the checkout root with a separate output folder.
+
+```sh
+cmake -DDIST=../art-dist -P packaging/artwork.cmake
+```
+
+## What both Windows ZIPs include
 
 - `leyline-qt.exe`, the Qt DLLs and plugins it needs (windeployqt), the Visual C++ runtime
   DLLs beside the exe, and `vc_redist.x64.exe` as a fallback.
@@ -48,7 +66,7 @@ exe for `--version` and `--spelling` and lists the packaged files.
   package time. A few crates are published without their licence file; their texts are
   kept in `zip\crate-licenses\`, and a crate with neither stops the build.
 
-The zip has no top folder: `leyline-qt.exe` is at its root.
+`leyline-qt.exe` is at the root of each ZIP.
 
 ## Signing
 
@@ -64,5 +82,6 @@ Windows shows its SmartScreen notice on the first start of a downloaded copy.
   of `$LASTEXITCODE`; without them a failed build packaged the previous exe.
 - Windows Qt ignores `XDG_*` variables. The test suites isolate themselves in their own
   `main()`; an ad-hoc run of the exe uses the real profile.
-- The exe is a GUI-subsystem program, so `& leyline-qt.exe --version` in PowerShell does
-  not wait and captures nothing. Both scripts go through `Start-Process`.
+- The exe is a GUI-subsystem program. Both scripts use `probe.ps1` to capture output
+  and wait up to 30 seconds. If the Windows platform plugin hangs at exit over SSH,
+  retry verification from the desktop.

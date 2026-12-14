@@ -8,21 +8,8 @@ param([string]$Source = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path,
       [string]$Dist)
 $ErrorActionPreference = 'Continue'
 if (-not $Dist) { $Dist = Join-Path (Split-Path $Source -Parent) 'dist' }
-# Run a GUI-subsystem exe and return its stdout as one string. PowerShell's `&` does not
-# wait for a GUI executable (leyline-qt.exe is one), so a plain capture comes back empty;
-# Start-Process with a redirected stdout does.
-function Invoke-Gui([string]$exe, [string[]]$arguments) {
-    $tmp = [System.IO.Path]::GetTempFileName()
-    $p = Start-Process -FilePath $exe -ArgumentList $arguments -NoNewWindow -PassThru -RedirectStandardOutput $tmp
-    # A Qt app that returns from main() under the windows platform hangs at exit when run
-    # over SSH (session 0); on the desktop it exits cleanly. Bound the wait.
-    $null = Wait-Process -Id $p.Id -Timeout 30 -ErrorAction SilentlyContinue
-    if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force; Write-Host "  (killed after 30 s: hung at exit, a session-0 artifact)" }
-    $text = (Get-Content $tmp -Raw)
-    Remove-Item $tmp -ErrorAction SilentlyContinue
-    if ($null -eq $text) { $text = '' }
-    return $text.Trim()
-}
+$Dist = (Resolve-Path -LiteralPath $Dist -ErrorAction Stop).Path
+. "$PSScriptRoot\probe.ps1"
 Import-Module (Join-Path $BuildTools 'Common7\Tools\Microsoft.VisualStudio.DevShell.dll')
 Enter-VsDevShell -VsInstallPath $BuildTools -DevCmdArguments '-arch=x64 -host_arch=x64' -SkipAutomaticLocation | Out-Null
 $qt = (Get-ChildItem $QtRoot -Directory | Where-Object Name -match '^6\.' | Sort-Object { [version]$_.Name } -Descending | Select-Object -First 1).FullName + '\msvc2022_64'
@@ -30,17 +17,39 @@ $env:Path = "$env:USERPROFILE\.cargo\bin;$qt\bin;" + $env:Path
 $env:QT_QPA_FONTDIR = 'C:\Windows\Fonts'
 Set-Location $Source
 Write-Host '== ctest (navigation, editing)'
-ctest --test-dir build-win --output-on-failure 2>&1 | Select-String -Pattern 'Totals|tests passed|tests failed|FAIL!|SKIP|Not Run|\*\*\*' | ForEach-Object { $_.Line }
+ctest --test-dir build-win --no-tests=error -V 2>&1 | Select-String -Pattern 'Totals|tests passed|tests failed|FAIL!|SKIP|Not Run|\*\*\*' | ForEach-Object { $_.Line }
+if ($LASTEXITCODE -ne 0) { throw "CTest failed ($LASTEXITCODE)" }
 Write-Host '== cargo test (engine + bridge)'
-cargo test --release 2>&1 | Select-String -Pattern '^test result|^error|FAILED|panicked|Running' | ForEach-Object { $_.Line }
+cargo test --locked --release --workspace 2>&1 | Select-String -Pattern '^test result|^error|FAILED|panicked|Running' | ForEach-Object { $_.Line }
+if ($LASTEXITCODE -ne 0) { throw "Cargo tests failed ($LASTEXITCODE)" }
+Write-Host '== release checksums'
+$ErrorActionPreference = 'Stop'
+$wanted = (Select-String -Path qt\CMakeLists.txt -Pattern 'project\(leyline-qt VERSION ([0-9.]+)').Matches[0].Groups[1].Value
+$archives = foreach ($line in (Get-Content -LiteralPath "$Dist\SHA256SUMS")) {
+    if ($line -notmatch '^([0-9a-f]{64})  (leyline-[a-z0-9._-]+\.zip)$') { throw "Invalid checksum entry: $line" }
+    $sha = $Matches[1]
+    $name = $Matches[2]
+    if ((Get-FileHash -LiteralPath "$Dist\$name" -Algorithm SHA256).Hash -ne $sha) { throw "SHA-256 mismatch for $name" }
+    Write-Host "OK  $name"
+    $name
+}
+$expected = @('qt-win64-full', 'qt-win64-lite', 'art-all')
+foreach ($theme in (Get-ChildItem .\qt\themes -Directory)) {
+    if (Test-Path "$($theme.FullName)\*.png") { $expected += "art-$($theme.Name)" }
+}
+foreach ($name in $expected) {
+    if ($archives -notcontains "leyline-$name-$wanted.zip") { throw "Missing $name archive for $wanted" }
+}
 Write-Host '== packaged exe'
 $out = Join-Path $Dist 'leyline-qt'
-Invoke-Gui "$out\leyline-qt.exe" @('--version')
+$version = Invoke-LeylineProbe "$out\leyline-qt.exe" '--version'
+Write-Host $version
+if (-not $version.StartsWith("leyline-qt $wanted ")) { throw "Expected leyline-qt $wanted" }
 Write-Host '-- --spelling, windows platform'
 $env:QT_QPA_PLATFORM = 'windows'
-Invoke-Gui "$out\leyline-qt.exe" @('--spelling')
+Invoke-LeylineProbe "$out\leyline-qt.exe" '--spelling'
 Write-Host '-- --spelling, offscreen platform (build-tree exe: the zip ships no offscreen plugin)'
 $env:QT_QPA_PLATFORM = 'offscreen'
-Invoke-Gui (Resolve-Path .\build-win\leyline-qt.exe) @('--spelling')
+Invoke-LeylineProbe (Resolve-Path .\build-win\leyline-qt.exe) '--spelling'
 Write-Host '-- packaged files'
 Get-ChildItem $out -Recurse -File | ForEach-Object { "{0,10} {1}" -f $_.Length, $_.FullName.Substring($out.Length + 1) }

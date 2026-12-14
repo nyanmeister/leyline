@@ -1,7 +1,6 @@
 #include "backdrop.h"
 #include "theme.h"
 #include <QApplication>
-#include <QDir>
 #include <QFile>
 #include <QPainter>
 #include <QStyle>
@@ -18,10 +17,8 @@ const QPoint kAround[] = {{-1, -1}, {0, -1}, {1, -1}, {-1, 0}, {1, 0}, {-1, 1}, 
 QString backdropFile(const QString &theme, const QString &setting) {
     const QString token = backdropInUse(theme, setting);
     if (token == "none") return {};
-    QString folder;
-    themeBackdrops(theme, &folder);
     const QString tried = qEnvironmentVariable("LEYLINE_SIDEBAR_ART");
-    return tried.isEmpty() ? QDir(folder).filePath(token + ".png") : tried;
+    return tried.isEmpty() ? themePicture(theme, token) : tried;
 }
 
 }  // namespace

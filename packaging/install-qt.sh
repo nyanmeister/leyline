@@ -4,7 +4,7 @@ set -eu
 data=${XDG_DATA_HOME:-$HOME/.local/share}
 config=${XDG_CONFIG_HOME:-$HOME/.config}
 if [ "${1:-}" = --version ]; then
-    echo 'leyline-qt user installer 0.4.0'
+    echo 'leyline-qt user installer 0.5.0'
     exit 0
 fi
 # Earlier versions took a host|guest word first; it is accepted and ignored so
@@ -20,11 +20,24 @@ for command in leyline-qt; do
     fi
 done
 hash=$(sha256sum "$binary" | cut -d ' ' -f 1) # hash inventory H4
+build=$(CDPATH= cd -- "$(dirname -- "$binary")" && pwd)
+# Pictures are optional and change independently of the binary. Give each
+# combination a separate release so changing packs cannot alter a rollback.
+if [ -d "$build/sidebar-art" ]; then
+    pictures=$(cd "$build" && export LC_ALL=C && sha256sum sidebar-art/*/*.png)
+    hash=$(printf '%s\n%s\n' "$hash" "$pictures" | sha256sum | cut -d ' ' -f 1)
+fi
 version=$("$binary" --version | cut -d ' ' -f 2)
 "$packaging/migrate-name.sh"
 release="$HOME/.local/libexec/leyline/releases/qt-$version-$hash"
 mkdir -p "$release" "$HOME/.local/bin" "$data/leyline" "$data/applications"
 if [ ! -e "$release/leyline-qt" ]; then
+    if [ -d "$build/sidebar-art" ]; then
+        (cd "$build"
+         for picture in sidebar-art/*/*.png; do
+             install -D -m 644 "$picture" "$release/$picture"
+         done)
+    fi
     install -m 755 "$binary" "$release/leyline-qt"
 fi
 previous=''

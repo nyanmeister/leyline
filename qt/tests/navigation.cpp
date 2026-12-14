@@ -590,7 +590,7 @@ private slots:
       QVERIFY(dialog && dialog->isVisible());
       // One swatch per theme, the palette-following three first, and only dark chosen.
       const QList<ThemeChoice> themes = themeChoices();
-      QCOMPARE(themes.size(), 20);
+      QCOMPARE(themes.size(), 19);
       QCOMPARE(themes.at(0).token + themes.at(1).token + themes.at(2).token, QString("darklightsystem"));
       for (const ThemeChoice &theme : themes) {
           auto *swatch = dialog->findChild<QAbstractButton *>("theme-" + theme.token);
@@ -884,9 +884,76 @@ private slots:
       // ship and never be seen.
       QStringList listed;
       for (const ThemeChoice &theme : themeChoices().mid(3)) listed << theme.token;
-      QCOMPARE(listed.size(), 17);
+      QCOMPARE(listed.size(), 16);
       listed.sort();
       QCOMPARE(QDir(":/themes").entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name), listed);
+      QCOMPARE(themeProblems(), QStringList());
+  }
+  void optionalArtCanBeAddedCopiedAndRemovedWithoutTouchingAPalette() {
+      const QDir folder(userThemesFolder());
+      QVERIFY2(QStandardPaths::isTestModeEnabled() || folder.path().startsWith(QDir::tempPath()), qPrintable(folder.path()));
+      auto tidy = qScopeGuard(freshThemesFolder);
+      freshThemesFolder();
+      qunsetenv("LEYLINE_SIDEBAR_ART");
+      const QString ini = folder.filePath("atlas/theme.ini");
+      const QByteArray edited = bytesOf(ini) + "\n[art]\nriver = River at dusk\nsea = Sea\n";
+      QVERIFY(putBytes(ini, edited));
+      reloadThemes();
+      QVERIFY(isTheme("atlas"));
+      QVERIFY(themeBackdrops("atlas").isEmpty());
+      QCOMPARE(themeProblems(), QStringList());
+      QCOMPARE(backdropInUse("atlas", "river"), QString("none"));
+      QVERIFY(folder.mkpath("sidebar-art/atlas"));
+      QDir pack(folder.filePath("sidebar-art/atlas"));
+      QVERIFY(solid(16, 13, Qt::blue).save(pack.filePath("river.png")));
+      QVERIFY(solid(10, 14, Qt::green).save(pack.filePath("pine-trees.png")));
+      reloadThemes();
+      QCOMPARE(themeChoices().size(), 19);
+      QCOMPARE(themeProblems(), QStringList());
+      QVERIFY(themeBackdrops("atlas") == (QList<BackdropChoice>{{"river", "River at dusk"}, {"pine-trees", "Pine trees"}}));
+      QCOMPARE(backdropArt("atlas", "river").size(), QSize(16, 13));
+      QCOMPARE(backdropInUse("atlas", "none"), QString("none"));
+      const QString local = folder.filePath("atlas/river.png");
+      QVERIFY(solid(9, 7, Qt::red).save(local));
+      QVERIFY(putBytes(pack.filePath("sea.png"), "broken"));
+      reloadThemes();
+      QVERIFY(isTheme("atlas"));
+      QCOMPARE(themeProblems().size(), 1);
+      QVERIFY(themeProblems().first().contains("sea.png"));
+      QCOMPARE(backdropArt("atlas", "river").size(), QSize(9, 7));
+      QString error;
+      QVERIFY2(!copyTheme("atlas", &error).isEmpty(), qPrintable(error));
+      QVERIFY(pack.removeRecursively());
+      QVERIFY(QFile::remove(local));
+      reloadThemes();
+      QCOMPARE(themeProblems(), QStringList());
+      QVERIFY(themeBackdrops("atlas").isEmpty());
+      QCOMPARE(backdropArt("atlas-copy", "river").size(), QSize(9, 7));
+      QCOMPARE(backdropArt("atlas-copy", "pine-trees").size(), QSize(10, 14));
+      QCOMPARE(bytesOf(ini), edited);
+  }
+  void packsOverrideFullAndRemovingThemRevealsTheOriginal() {
+      const QDir folder(userThemesFolder());
+      QVERIFY2(QStandardPaths::isTestModeEnabled() || folder.path().startsWith(QDir::tempPath()), qPrintable(folder.path()));
+      auto tidy = qScopeGuard(freshThemesFolder);
+      freshThemesFolder();
+      qunsetenv("LEYLINE_SIDEBAR_ART");
+      QVERIFY(folder.mkpath("sidebar-art/noir"));
+      const QString image = folder.filePath("sidebar-art/noir/nebula.png");
+      const QString local = folder.filePath("noir/nebula.png");
+      QVERIFY(!QFile::exists(local));
+      QVERIFY(solid(17, 21, Qt::magenta).save(image));
+      reloadThemes();
+      QCOMPARE(themeBackdrops("noir").size(), 1);
+      QCOMPARE(backdropArt("noir", "nebula").size(), QSize(17, 21));
+      QVERIFY(solid(11, 7, Qt::cyan).save(local));
+      reloadThemes();
+      QCOMPARE(backdropArt("noir", "nebula").size(), QSize(11, 7));
+      QVERIFY(QFile::remove(local));
+      QVERIFY(QFile::remove(image));
+      reloadThemes();
+      QCOMPARE(backdropArt("noir", "nebula").size(), QSize(250, 800));
+      QCOMPARE(themeUpdates(), QStringList());
       QCOMPARE(themeProblems(), QStringList());
   }
   void eachShippedThemeIsWrittenIntoTheThemesFolderAsItsOriginal() {
@@ -895,26 +962,23 @@ private slots:
       auto tidy = qScopeGuard(freshThemesFolder);
       freshThemesFolder();
       const QStringList tokens = QDir(":/themes").entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name);
-      QCOMPARE(tokens.size(), 17);
+      QCOMPARE(tokens.size(), 16);
       const QMap<QString, QString> record = shippedRecord();
       QCOMPARE(record.keys(), tokens);
       for (const QString &token : tokens) {
           const QDir original(":/themes/" + token), placed(folder.filePath(token));
           const QStringList files = original.entryList(QDir::Files, QDir::Name);
-          QVERIFY2(files.contains("theme.ini"), qPrintable(token));
+          QCOMPARE(files, QStringList{"theme.ini"});
           QCOMPARE(placed.entryList(QDir::Files, QDir::Name), files);
           for (const QString &file : files) QVERIFY2(bytesOf(placed.filePath(file)) == bytesOf(original.filePath(file)), qPrintable(token + "/" + file));
-          // The record holds the digest the build worked out; the run-time digest of the
-          // compiled-in original must agree with it, or every start would see an update.
           QCOMPARE(record.value(token), themeFolderDigest(original.path()));
       }
       // The digest is SHA-256 over one "<file> <its SHA-256>" line per file in name order:
-      // worked out here for a theme of one file and for one with a picture before theme.ini.
+      // even themes with art record only their definition.
       auto sha = [](const QByteArray &bytes) { return QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex(); };
       const QByteArray nordLines = "theme.ini " + sha(bytesOf(":/themes/nord/theme.ini")) + "\n";
       QCOMPARE(record.value("nord"), QString::fromLatin1(sha(nordLines)));
-      const QByteArray tideLines = "soundings.png " + sha(bytesOf(":/themes/tidewater/soundings.png")) + "\n"
-                                 + "theme.ini " + sha(bytesOf(":/themes/tidewater/theme.ini")) + "\n";
+      const QByteArray tideLines = "theme.ini " + sha(bytesOf(":/themes/tidewater/theme.ini")) + "\n";
       QCOMPARE(record.value("tidewater"), QString::fromLatin1(sha(tideLines)));
       QCOMPARE(themeProblems(), QStringList());
       QCOMPARE(themeUpdates(), QStringList());
@@ -945,7 +1009,7 @@ private slots:
       const ThemeChoice nord = themeChoices().at(place);
       QCOMPARE(nord.look.surface, QColor("#123456"));
       QVERIFY(!nord.own);
-      QCOMPARE(themeChoices().size(), 20);
+      QCOMPARE(themeChoices().size(), 19);
       QVERIFY(bytesOf(ini) == edited);
       QCOMPARE(shippedRecord().value("nord"), themeFolderDigest(":/themes/nord"));
   }
@@ -957,13 +1021,11 @@ private slots:
       // Tidewater, for a picture as well as theme.ini; its file edited first, so what
       // comes back is the original and not what was there.
       QVERIFY(putBytes(folder.filePath("tidewater/theme.ini"), "[colours]\nbase = #000000\n"));
-      QVERIFY(QFile::remove(folder.filePath("tidewater/soundings.png")));
       reloadThemes();
       QVERIFY(QDir(folder.filePath("tidewater")).removeRecursively());
       reloadThemes();
-      QCOMPARE(QDir(folder.filePath("tidewater")).entryList(QDir::Files, QDir::Name), (QStringList{"soundings.png", "theme.ini"}));
-      for (const char *file : {"soundings.png", "theme.ini"})
-          QVERIFY2(bytesOf(folder.filePath("tidewater/") + file) == bytesOf(QString(":/themes/tidewater/") + file), file);
+      QCOMPARE(QDir(folder.filePath("tidewater")).entryList(QDir::Files), QStringList{"theme.ini"});
+      QCOMPARE(bytesOf(folder.filePath("tidewater/theme.ini")), bytesOf(":/themes/tidewater/theme.ini"));
       QCOMPARE(themeProblems(), QStringList());
       QVERIFY(isTheme("tidewater"));
       QCOMPARE(themeBackdrops("tidewater").size(), 1);
@@ -984,9 +1046,9 @@ private slots:
       QVERIFY(setShippedRecord("nord", older));
       reloadThemes();
       QVERIFY(bytesOf(folder.filePath("nord/theme.ini")) == original);
-      QVERIFY(!QFile::exists(folder.filePath("nord/old.png")));
+      QCOMPARE(QImage(folder.filePath("nord/old.png")).size(), QSize(40, 60));
       QVERIFY(bytesOf(folder.filePath("nord/notes.txt")) == "mine\n");
-      QCOMPARE(QDir(folder.filePath("nord")).entryList(QDir::Files, QDir::Name), (QStringList{"notes.txt", "theme.ini"}));
+      QCOMPARE(QDir(folder.filePath("nord")).entryList(QDir::Files, QDir::Name), (QStringList{"notes.txt", "old.png", "theme.ini"}));
       QCOMPARE(shippedRecord().value("nord"), themeFolderDigest(":/themes/nord"));
       QCOMPARE(themeUpdates(), QStringList());
       QCOMPARE(themeProblems(), QStringList());
@@ -1003,7 +1065,7 @@ private slots:
       edited.replace("#2e3440", "#123456");
       edited += "; mine\n";
       QVERIFY(putBytes(ini, edited));
-      QVERIFY(QFile::copy(":/themes/tidewater/soundings.png", folder.filePath("nord/soundings.png")));
+      QVERIFY(QFile::copy(themePicture("tidewater", "soundings"), folder.filePath("nord/soundings.png")));
       const QString zeros(64, '0');
       QVERIFY(setShippedRecord("nord", zeros));
       const QStringList before = QDir(folder.filePath("nord")).entryList(QDir::Files, QDir::Name);
@@ -1060,13 +1122,13 @@ private slots:
       QCOMPARE(problems.size(), 1);
       QVERIFY2(problems.first().startsWith("nord: ") && problems.first().contains("tag = pink"), qPrintable(problems.first()));
       QVERIFY(!isTheme("nord"));
-      QCOMPARE(themeChoices().size(), 19);
+      QCOMPARE(themeChoices().size(), 18);
       QCOMPARE(themeUpdates(), QStringList());
       QVERIFY(putBytes(ini, original));
       reloadThemes();
       QCOMPARE(themeProblems(), QStringList());
       QVERIFY(isTheme("nord"));
-      QCOMPARE(themeChoices().size(), 20);
+      QCOMPARE(themeChoices().size(), 19);
   }
   void aThemeInTheUsersFolderIsOfferedAppliedAndReportedWhenWrong() {
       const QDir folder(userThemesFolder());
@@ -1091,7 +1153,6 @@ private slots:
       QVERIFY(folder.mkpath("hollow"));
       // The bevel sheet's inks are face, ink, hi, shadow, field, sel and track (qt/sheets/bevel.qss).
       QVERIFY(put("glassy", four + "[chrome]\nsheet = bevel\n[inks]\nface = #d4d0c8\nhi = #ffffff\nshadow = #808080\nfield = #ffffff\nsel = #0a246a\n"));
-      QVERIFY(put("lost-art", four + "[art]\nsea = Sea\n"));
       QVERIFY(put("no-sheet", four + "[chrome]\nsheet = velvet\n"));
       QVERIFY(put("stray-inks", four + "[inks]\nface = #d4d0c8\n"));
       reloadThemes();
@@ -1102,16 +1163,15 @@ private slots:
                                       "dark: Leyline has a theme of this name; rename the folder",
                                       "glassy: the bevel sheet also needs these in [inks]: ink, track",
                                       "hollow: there is no theme.ini in the folder",
-                                      "lost-art: sea.png is not in the folder, or is not a picture",
                                       "no-sheet: velvet is not a sheet; they are gloss, soft and bevel",
                                       "stray-inks: [inks] colours a sheet, and [chrome] names none"}));
       // The user's own come after the shipped ones, by title: apricot (its folder's name), then Plum.
       const QList<ThemeChoice> choices = themeChoices();
-      QCOMPARE(choices.size(), 22);
-      QCOMPARE(choices.at(20).token + "|" + choices.at(20).title + "|" + choices.at(21).token + "|" + choices.at(21).title, QString("apricot|apricot|plum|Plum"));
-      QVERIFY(choices.at(20).own && choices.at(21).own && !choices.at(19).own && !choices.at(0).own);
+      QCOMPARE(choices.size(), 21);
+      QCOMPARE(choices.at(19).token + "|" + choices.at(19).title + "|" + choices.at(20).token + "|" + choices.at(20).title, QString("apricot|apricot|plum|Plum"));
+      QVERIFY(choices.at(19).own && choices.at(20).own && !choices.at(18).own && !choices.at(0).own);
       QVERIFY(isTheme("plum") && isTheme("apricot"));
-      for (const char *refused : {"broken", "Shouting", "hollow", "glassy", "lost-art", "no-sheet", "stray-inks"}) QVERIFY2(!isTheme(refused), refused);
+      for (const char *refused : {"broken", "Shouting", "hollow", "glassy", "no-sheet", "stray-inks"}) QVERIFY2(!isTheme(refused), refused);
       QCOMPARE(std::count_if(choices.cbegin(), choices.cend(), [](const ThemeChoice &c) { return c.token == "dark"; }), 1);  // still the palette's
       // Applied like any theme. What its file leaves out is mixed: with no heading colour, headings take the text's.
       const QPalette before = qApp->palette();
@@ -1160,7 +1220,7 @@ private slots:
       QVERIFY(QDir(folder.filePath("plum")).removeRecursively());
       reloadThemes();
       QVERIFY(!isTheme("plum"));
-      QCOMPARE(themeChoices().size(), 21);
+      QCOMPARE(themeChoices().size(), 20);
       QVERIFY(themeFromPalette().scheme.isEmpty());
   }
   void copyingAThemeMakesAFolderThatReadsBackAsTheSameTheme() {
@@ -1191,7 +1251,7 @@ private slots:
       // The copy is the same theme under another name: its colours, its sheet, its pictures.
       const QList<ThemeChoice> choices = themeChoices();
       auto named = [&](const QString &token) { return *std::find_if(choices.cbegin(), choices.cend(), [&](const ThemeChoice &c) { return c.token == token; }); };
-      QCOMPARE(choices.size(), 21);
+      QCOMPARE(choices.size(), 20);
       const ThemeChoice original = named("aero-dark"), copy = named("aero-dark-copy");
       QCOMPARE(copy.title, QString("Aero Dark copy"));
       QVERIFY(copy.own && !original.own);
@@ -1223,7 +1283,7 @@ private slots:
       QVERIFY(textOf(copyTheme("light", &error) + "/theme.ini").contains("\nbase    = #ffffff\n"));
       reloadThemes();
       QCOMPARE(themeProblems(), QStringList());
-      QCOMPARE(themeChoices().size(), 20 + 5);
+      QCOMPARE(themeChoices().size(), 19 + 5);
   }
   void theThemeTabCopiesReloadsAndReportsTheUsersThemes() {
       const QDir folder(userThemesFolder());
@@ -1240,6 +1300,9 @@ private slots:
       };
       const QString four = "[colours]\nwindow = #241f2e\nbase = #1b1723\ntext = #e7e0f0\naccent = #7d5bd0\n";
       QVERIFY(put("broken", four + "tag = pink\n"));
+      // Fill the twentieth slot so Dark copy starts a fifth row even on
+      // platforms where the note under the picker takes less than one row.
+      QVERIFY(put("apricot", four));
       reloadThemes();
       QTemporaryDir graph;
       QVERIFY(QDir().mkpath(graph.filePath("pages")));
@@ -1263,7 +1326,7 @@ private slots:
       // A folder that is no theme is named, with what is wrong in it.
       auto *notes = dialog->findChild<QLabel *>("themeNotes");
       QVERIFY(notes && !notes->isHidden());
-      QCOMPARE(notes->text(), QString("Can't use these folders as themes:\nbroken: line 6: tag = pink is not a colour; write it as #rrggbb"));
+      QCOMPARE(notes->text(), QString("Theme and artwork problems:\nbroken: line 6: tag = pink is not a colour; write it as #rrggbb"));
       // The pictures give the note its height: they scroll, and the dialog is no taller for it.
       auto *scroll = dialog->findChild<QScrollArea *>("themeSwatches");
       QVERIFY(scroll);
@@ -1306,10 +1369,11 @@ private slots:
       QCOMPARE(changed.count(), 3);
       QCOMPARE(changed.at(2).at(0).toString(), QString("dark"));
       QCOMPARE(stored(), QString("dark"));
-      // Thirty-one themes: the pictures scroll and the dialog is no taller than before.
+      // Thirty themes: the pictures scroll and the dialog is no taller than before.
+      QVERIFY(QDir(folder.filePath("apricot")).removeRecursively());
       for (int i = 1; i <= 11; ++i) QVERIFY(put(QString("extra-%1").arg(i, 2, 10, QChar('0')), four));
       reloadThemes();
-      QCOMPARE(themeChoices().size(), 31);
+      QCOMPARE(themeChoices().size(), 30);
       dialog = reopened();
       scroll = dialog->findChild<QScrollArea *>("themeSwatches");
       QVERIFY(scroll->height() < scroll->widget()->sizeHint().height());
@@ -1406,15 +1470,50 @@ private slots:
       QVERIFY(aeroBar && aeroBar->hasBackdrop());
       QVERIFY2(!aeroBar->styleSheet().contains(buttonRule), qPrintable(aeroBar->styleSheet()));
   }
+  void retiringCandlelightKeepsThePictureAndRecognisesCustomCopies() {
+      const QDir folder(userThemesFolder());
+      QVERIFY(QStandardPaths::isTestModeEnabled() || folder.path().startsWith(QDir::tempPath()));
+      QSettings saved(QSettings::IniFormat, QSettings::UserScope, "leyline", "leyline");
+      const auto theme = saved.value("look/theme"), art = saved.value("look/backdrop");
+      auto tidy = qScopeGuard([&] {
+          saved.setValue("look/theme", theme);
+          saved.setValue("look/backdrop", art);
+          freshThemesFolder();
+      });
+      freshThemesFolder();
+      QVERIFY(!isTheme("candlelight"));
+      QCOMPARE(backdropInUse("scriptorium", "bubbles"), QString("niche"));
+      const QString old = folder.filePath("candlelight");
+      QVERIFY(folder.mkdir("candlelight"));
+      const QByteArray ini = "name = Candlelight\n[colours]\nwindow = #231c16\nbase = #1a1511\ntext = #eadfc8\naccent = #b85c22\n";
+      QVERIFY(putBytes(old + "/theme.ini", ini));
+      const QString record = folder.filePath(".shipped");
+      QVERIFY(putBytes(record, bytesOf(record) + "candlelight = " + themeFolderDigest(old).toUtf8() + "\n"));
+      reloadThemes();
+      QVERIFY(!isTheme("candlelight"));
+      QCOMPARE(bytesOf(old + "/theme.ini"), ini);
+      saved.setValue("look/theme", "candlelight");
+      for (const QString &choice : QStringList{"bubbles", "niche", "cinder", "none"}) {
+          saved.setValue("look/backdrop", choice);
+          Settings loaded;
+          loaded.load();
+          QCOMPARE(loaded.theme, QString("scriptorium"));
+          QCOMPARE(loaded.backdrop, choice == "none" ? QString("none") : QString("cinder"));
+      }
+      QVERIFY(putBytes(old + "/theme.ini", ini + "link = #aabbcc\n"));
+      reloadThemes();
+      Settings custom;
+      custom.load();
+      QCOMPARE(custom.theme, QString("candlelight"));
+      QCOMPARE(custom.backdrop, QString("none"));
+  }
   void nebulaPicturesLoopUnderTheirOwnThemesAndKeepSunsetFirst() {
       qunsetenv("LEYLINE_SIDEBAR_ART");
       QVERIFY(themeBackdrops("noir") == (QList<BackdropChoice>{{"nebula", "Nebula"}}));
-      QVERIFY(themeBackdrops("candlelight") == (QList<BackdropChoice>{{"cinder", "Cinder"}}));
       QVERIFY(themeBackdrops("dusk") == (QList<BackdropChoice>{{"sunset", "Sunset"}, {"veil", "Veil"}}));
       QCOMPARE(backdropInUse("dusk", "bubbles"), QString("sunset"));
       QCOMPARE(backdropInUse("noir", "bubbles"), QString("nebula"));
-      QCOMPARE(backdropInUse("candlelight", "bubbles"), QString("cinder"));
-      for (auto [theme, name] : {std::pair{"noir", "nebula"}, {"dusk", "veil"}, {"candlelight", "cinder"}}) {
+      for (auto [theme, name] : {std::pair{"noir", "nebula"}, {"dusk", "veil"}, {"scriptorium", "cinder"}}) {
           QVERIFY(backdropArt(theme, "none").isNull());
           const QImage still = backdropArt(theme, name);
           QCOMPARE(still.size(), QSize(250, 800));
@@ -2012,8 +2111,9 @@ private slots:
       qunsetenv("LEYLINE_SIDEBAR_ART");
       QStringList offered;
       for (const BackdropChoice &choice : themeBackdrops("scriptorium")) offered << choice.token + "|" + choice.title;
-      QCOMPARE(offered, (QStringList{"niche|Niche", "carved|Carved wall", "shelf|Full shelf"}));
+      QCOMPARE(offered, (QStringList{"niche|Niche", "carved|Carved wall", "shelf|Full shelf", "cinder|Cinder"}));
       for (const BackdropChoice &choice : themeBackdrops("scriptorium")) {
+          if (choice.token == "cinder") continue;  // tested with the other nebulae
           QCOMPARE(backdropArt("scriptorium", choice.token).size(), QSize(500, 1500));
           QString problem;
           const Apng motion = backdropMotion("scriptorium", choice.token, &problem);

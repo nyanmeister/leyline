@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(leyline-qt VERSION 0.8.28 LANGUAGES CXX)
+project(leyline-qt VERSION 0.8.30 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
@@ -29,38 +29,14 @@ add_custom_target(bridge
 add_library(leyline-themes STATIC src/theme.cpp src/theme_file.cpp)
 target_include_directories(leyline-themes PUBLIC src)
 target_link_libraries(leyline-themes PUBLIC Qt6::Widgets)
-# The shipped themes, each a folder as a user's own theme is (theme_file.h; docs/themes.md):
-# its theme.ini and its pictures for behind the sidebar. A new folder is picked up at the
-# next build; theme.cpp's list of shipped themes gives the picker its order.
-file(GLOB LEYLINE_THEME_FILES CONFIGURE_DEPENDS RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}" themes/*/theme.ini themes/*/*.png)
+# Both distributions use the same binary. Only definitions are resources. A
+# build tree runs as Full, and copying the executable alone gives Lite.
+file(GLOB LEYLINE_THEME_FILES CONFIGURE_DEPENDS RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}" themes/*/theme.ini)
 qt_add_resources(leyline-themes "leyline_themes" PREFIX "/themes" BASE "${CMAKE_CURRENT_SOURCE_DIR}/themes" FILES ${LEYLINE_THEME_FILES})
-# What each of those folders digests to, as theme.cpp's themeFolderDigest works it out
-# for a folder on disk: the SHA-256 of one "<file> <its SHA-256>" line per file, in name
-# order. theme.cpp compares it with its record of the themes it wrote into the user's
-# themes folder. The files are configure dependencies so that an edited theme is
-# digested again; a stale digest would leave a user's untouched copy out of date.
-set(LEYLINE_THEME_NAMES "")
-foreach(file ${LEYLINE_THEME_FILES})
-    get_filename_component(dir "${file}" DIRECTORY)
-    get_filename_component(theme "${dir}" NAME)
-    list(APPEND LEYLINE_THEME_NAMES "${theme}")
-    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/${file}")
+file(GLOB LEYLINE_ART CONFIGURE_DEPENDS RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}/themes" themes/*/*.png)
+foreach(picture IN LISTS LEYLINE_ART)
+    configure_file("themes/${picture}" "sidebar-art/${picture}" COPYONLY)
 endforeach()
-list(REMOVE_DUPLICATES LEYLINE_THEME_NAMES)
-set(LEYLINE_THEME_DIGESTS "")
-foreach(theme ${LEYLINE_THEME_NAMES})
-    file(GLOB files RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}/themes/${theme}" "themes/${theme}/theme.ini" "themes/${theme}/*.png")
-    list(SORT files)
-    set(lines "")
-    foreach(file ${files})
-        file(SHA256 "${CMAKE_CURRENT_SOURCE_DIR}/themes/${theme}/${file}" hash)
-        string(APPEND lines "${file} ${hash}\n")
-    endforeach()
-    string(SHA256 digest "${lines}")
-    string(APPEND LEYLINE_THEME_DIGESTS "    {\"${theme}\", \"${digest}\"},\n")
-endforeach()
-file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/theme_digests.inc" CONTENT "${LEYLINE_THEME_DIGESTS}" @ONLY)
-target_include_directories(leyline-themes PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 # The style sheets a theme can name in [chrome].
 file(GLOB LEYLINE_SHEET_FILES CONFIGURE_DEPENDS RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}" sheets/*.qss)
 qt_add_resources(leyline-themes "leyline_sheets" PREFIX "/sheets" BASE "${CMAKE_CURRENT_SOURCE_DIR}/sheets" FILES ${LEYLINE_SHEET_FILES})

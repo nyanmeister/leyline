@@ -9,6 +9,7 @@
 #include <QPalette>
 #include <QRegularExpression>
 #include <QSaveFile>
+#include <QSet>
 #include <QStandardPaths>
 #include <QStyle>
 #include <QStyleFactory>
@@ -35,7 +36,7 @@ double contrastRatio(const QColor &a, const QColor &b) {
 // these, as it is for a desktop palette.
 struct Scheme : ThemeFile {
     QString token;  // the folder's name, which is what settings hold
-    QString dir;    // where theme.ini and the pictures are
+    QMap<QString, QString> pictures;  // available token to resolved PNG path
     bool own = false;  // made by the user, not one Leyline ships
 };
 
@@ -43,7 +44,7 @@ struct Scheme : ThemeFile {
 // qt/themes. The copy compiled in under :/themes is the original; the one in use is
 // the folder of the same name in the user's themes folder, written from the original
 // (placeShipped) so that it can be edited where it lies. The user's own follow, by name.
-static const char *const shipped[] = {"night-sky", "atlas", "candlelight", "scriptorium", "tidewater", "dusk", "aero", "aero-dark", "luna", "noir",
+static const char *const shipped[] = {"night-sky", "atlas", "scriptorium", "tidewater", "dusk", "aero", "aero-dark", "luna", "noir",
                                       "classic", "classic-night", "phosphor", "amber", "ink", "nord", "gruvbox"};
 
 // A style sheet by name, with @ink@ names where a theme's colours go (qt/sheets);
@@ -59,10 +60,56 @@ static QString sheetOf(const Scheme &scheme) {
     return sheet;
 }
 
-// Reads the theme in a folder. What is wrong with it goes to problems, each entry led
-// by the folder's name, and a theme with a problem is not offered: a sheet rule with an
-// unfilled ink is dropped by Qt without a word, and a picture that cannot be read
-// would be a choice that shows nothing.
+// A pack adds files without editing a theme. Its known names keep their order
+// and captions from [art]. Additional pictures can travel without an INI.
+static void resolvePictures(Scheme *scheme, bool retiredCandlelight, QStringList *problems) {
+    const QString subdir = "sidebar-art/" + scheme->token;
+    const QDir themes(userThemesFolder());
+    const QDir local(themes.filePath(scheme->token)), pack(themes.filePath(subdir));
+    const QDir bundled(QDir(QCoreApplication::applicationDirPath()).filePath(subdir));
+    QList<BackdropChoice> candidates;
+    candidates.swap(scheme->backdrops);
+    QSet<QString> listed;
+    for (const auto &choice : candidates) listed.insert(choice.token);
+    for (const QString &file : pack.entryList({"*.png"}, QDir::Files | QDir::CaseSensitive, QDir::Name)) {
+        const QString token = file.chopped(4);
+        if (!isThemeToken(token) || token == "none" || listed.contains(token)) continue;
+        QString title = token;
+        title.replace('-', ' ').replace('_', ' ');
+        title[0] = title.at(0).toUpper();
+        candidates.append({token, title});
+    }
+
+    for (const auto &choice : candidates) {
+        const QString name = choice.token + ".png";
+        // A picture the user has put beside theme.ini wins over a download,
+        // which wins over Full. Lite simply lacks the last directory.
+        QList<QDir> roots{local, pack, bundled};
+        // A direct upgrade from Candlelight to Lite already has Cinder
+        // in the retired folder. Never borrow from an edited theme.
+        if (retiredCandlelight && scheme->token == "scriptorium" && choice.token == "cinder")
+            roots.append(QDir(themes.filePath("candlelight")));
+        for (const QDir &root : std::as_const(roots)) {
+            const QString path = root.filePath(name);
+            if (!QFileInfo(path).isFile()) continue;
+            QImageReader picture(path, "png");
+            picture.setAutoDetectImageFormat(false);
+            const QSize size = picture.size();
+            if (!picture.canRead() || !size.isValid())
+                *problems << scheme->token + ": cannot read " + QDir::toNativeSeparators(path);
+            else if (qint64(size.width()) * size.height() > 8'000'000)
+                *problems << scheme->token + ": " + name + " is larger than 8 megapixels";
+            else {
+                scheme->pictures.insert(choice.token, path);
+                scheme->backdrops.append(choice);
+                break;
+            }
+        }
+    }
+}
+
+// A missing sheet ink invalidates the theme. A missing or invalid picture
+// affects only that choice, so a palette can always be used on its own.
 static bool readTheme(const QString &dir, const QString &token, Scheme *scheme, QStringList *problems) {
     QStringList found;
     QFile file(QDir(dir).filePath("theme.ini"));
@@ -83,51 +130,30 @@ static bool readTheme(const QString &dir, const QString &token, Scheme *scheme, 
                 if (const QString name = it.next().captured(1); scheme->ink(name).isEmpty() && !missing.contains(name)) missing << name;
             if (!missing.isEmpty()) found << QString("the %1 sheet also needs these in [inks]: %2").arg(scheme->sheet, missing.join(", "));
         }
-        for (const BackdropChoice &backdrop : scheme->backdrops) {
-            QImageReader picture(QDir(dir).filePath(backdrop.token + ".png"));
-            const QSize size = picture.size();
-            if (!picture.canRead() || !size.isValid()) found << QString("%1.png is not in the folder, or is not a picture").arg(backdrop.token);
-            // Decoded, a picture is four bytes a pixel for as long as its theme is in use.
-            else if (qint64(size.width()) * size.height() > 8'000'000) found << QString("%1.png is larger than 8 megapixels").arg(backdrop.token);
-        }
     }
     for (const QString &problem : found) problems->append(token + ": " + problem);
     scheme->token = token;
-    scheme->dir = dir;
     if (scheme->title.isEmpty()) scheme->title = token;
     return found.isEmpty();
 }
 
-// What each shipped theme's original digests to (themeFolderDigest), worked out by
-// the build (qt/CMakeLists.txt), so that a start hashes no pictures to learn that
-// nothing has changed.
-static const struct { const char *token, *digest; } shippedDigests[] = {
-#include "theme_digests.inc"
-};
-
-static QString shippedDigest(const QString &token) {
-    for (const auto &entry : shippedDigests)
-        if (token == QLatin1String(entry.token)) return QString::fromLatin1(entry.digest);
-    return {};
-}
-
-// A theme is its theme.ini and its PNGs. Anything else in the folder (a picture's
-// source, notes) belongs to whoever put it there and is not counted.
-static QStringList themeFilesIn(const QString &dir) {
-    QStringList names = QDir(dir).entryList({"theme.ini", "*.png"}, QDir::Files);
-    names.sort();
-    return names;
-}
-
-QString themeFolderDigest(const QString &dir) {
+// A shipped definition is just theme.ini. For compatibility with records
+// covering a whole folder, use the same sorted list of name/hash pairs.
+static QString themeDigest(const QString &dir, const QStringList &files) {
     QByteArray lines;
-    for (const QString &name : themeFilesIn(dir)) {
+    for (const QString &name : files) {
         QFile file(QDir(dir).filePath(name));
         QCryptographicHash hash(QCryptographicHash::Sha256);
         if (!file.open(QIODevice::ReadOnly) || !hash.addData(&file)) return {};
         lines += name.toUtf8() + ' ' + hash.result().toHex() + '\n';
     }
     return QString::fromLatin1(QCryptographicHash::hash(lines, QCryptographicHash::Sha256).toHex());
+}
+
+QString themeFolderDigest(const QString &dir) {
+    QStringList names = QDir(dir).entryList({"theme.ini", "*.png"}, QDir::Files);
+    names.sort();
+    return themeDigest(dir, names);
 }
 
 QString userThemesFolder() {
@@ -142,21 +168,12 @@ struct Themes {
     QStringList updates;
 };
 
-// Writes the theme files of one folder into another, theme.ini last: until it lands, a
-// folder being brought up to date still names only pictures it has.
-static bool copyThemeFiles(const QString &from, const QString &to) {
-    auto copy = [&](const QString &name) {
-        QFile in(QDir(from).filePath(name));
-        QSaveFile out(QDir(to).filePath(name));
-        if (!in.open(QIODevice::ReadOnly) || !out.open(QIODevice::WriteOnly)) return false;
-        const QByteArray bytes = in.readAll();
-        return out.write(bytes) == bytes.size() && out.commit();
-    };
-    QStringList names = themeFilesIn(from);
-    if (!names.removeOne("theme.ini")) return false;
-    for (const QString &name : names)
-        if (!copy(name)) return false;
-    return copy("theme.ini");
+static bool copyDefinition(const QString &from, const QString &to) {
+    QFile in(QDir(from).filePath("theme.ini"));
+    QSaveFile out(QDir(to).filePath("theme.ini"));
+    if (!in.open(QIODevice::ReadOnly) || !out.open(QIODevice::WriteOnly)) return false;
+    const QByteArray bytes = in.readAll();
+    return out.write(bytes) == bytes.size() && out.commit();
 }
 
 // Leyline's record in the themes folder: for each shipped theme, the digest of the
@@ -190,7 +207,7 @@ static void writePlaced(const QString &path, const QMap<QString, QString> &place
 //   - A folder that has been changed: left alone, with a note once the original has
 //     moved on, since otherwise an update's new picture would never be seen.
 // A theme whose folder cannot be written is read from the original instead.
-static void placeShipped(Themes *themes) {
+static QMap<QString, QString> placeShipped(Themes *themes) {
     const QDir folder(userThemesFolder());
     const QString record = folder.filePath(".shipped");
     QMap<QString, QString> placed = readPlaced(record);
@@ -198,7 +215,7 @@ static void placeShipped(Themes *themes) {
     bool writable = folder.mkpath(".");
     for (const char *name : shipped) {
         const QString token = name, original = QString(":/themes/") + token, path = folder.filePath(token);
-        const QString digest = shippedDigest(token), was = placed.value(token);
+        const QString digest = themeDigest(original, {"theme.ini"}), was = placed.value(token);
         if (!QFileInfo(path).isDir()) {
             if (!writable) continue;
             if (QFileInfo::exists(path)) {
@@ -206,21 +223,20 @@ static void placeShipped(Themes *themes) {
                 continue;
             }
             QTemporaryDir staging(folder.filePath("." + token + "-XXXXXX"));  // whole or not at all
-            if (staging.isValid() && copyThemeFiles(original, staging.path()) && QDir().rename(staging.path(), path)) {
+            if (staging.isValid() && copyDefinition(original, staging.path()) && QDir().rename(staging.path(), path)) {
                 placed[token] = digest;
             } else if (!QFileInfo(path).isDir()) {  // not another Leyline writing it at the same moment
                 themes->problems << QString("Could not write Leyline's themes into %1; they are shown as shipped").arg(QDir::toNativeSeparators(folder.path()));
                 writable = false;
             }
         } else if (was != digest) {
-            const QString now = themeFolderDigest(path);
+            const QString now = themeDigest(path, {"theme.ini"});
             if (now == digest || was.isEmpty()) {
                 placed[token] = digest;  // already the original, or changed since nobody knows when
-            } else if (now == was) {
-                if (copyThemeFiles(original, path)) {
-                    // Its pictures were the last original's, so one the new original lacks is Leyline's to take away.
-                    for (const QString &stale : themeFilesIn(path))
-                        if (!QFile::exists(QDir(original).filePath(stale))) QFile::remove(QDir(path).filePath(stale));
+            } else if (now == was || themeFolderDigest(path) == was) {
+                // Older records include PNGs. Leave them in place for Lite,
+                // local overrides and older versions sharing this profile.
+                if (copyDefinition(original, path)) {
                     placed[token] = digest;
                 } else {
                     themes->problems << token + ": could not bring the theme's folder up to date";
@@ -232,11 +248,12 @@ static void placeShipped(Themes *themes) {
         }
     }
     if (placed != before) writePlaced(record, placed);
+    return placed;
 }
 
 static Themes readThemes() {
     Themes themes;
-    placeShipped(&themes);
+    const auto placed = placeShipped(&themes);
     const QDir folder(userThemesFolder());
     auto isShipped = [](const QString &name) { return std::any_of(std::begin(shipped), std::end(shipped), [&](const char *token) { return name == QLatin1String(token); }); };
     for (const char *token : shipped) {
@@ -245,8 +262,17 @@ static Themes readThemes() {
         if (readTheme(QFileInfo(placed).isDir() ? placed : QString(":/themes/") + token, token, &scheme, &themes.problems)) themes.schemes << scheme;
     }
     const int theirs = themes.schemes.size();
+    bool retiredCandlelight = false;
     for (const QString &name : folder.entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name)) {
         if (isShipped(name) || name.startsWith('.')) continue;  // read above; a folder being written
+        if (name == "sidebar-art" && !folder.exists(name + "/theme.ini")) continue;
+        // An unchanged folder from a retired theme belongs to the old release.
+        // Leave it for rollback. Edits and unrecorded folders are the user's.
+        const QString original = placed.value(name);
+        if (!original.isEmpty() && themeFolderDigest(folder.filePath(name)) == original) {
+            if (name == "candlelight") retiredCandlelight = true;
+            continue;
+        }
         const bool taken = isPaletteTheme(name);
         Scheme scheme;
         scheme.own = true;
@@ -254,6 +280,7 @@ static Themes readThemes() {
         else if (taken) themes.problems << name + ": Leyline has a theme of this name; rename the folder";
         else if (readTheme(folder.filePath(name), name, &scheme, &themes.problems)) themes.schemes << scheme;
     }
+    for (Scheme &scheme : themes.schemes) resolvePictures(&scheme, retiredCandlelight, &themes.problems);
     std::stable_sort(themes.schemes.begin() + theirs, themes.schemes.end(),
                      [](const Scheme &a, const Scheme &b) { return a.title.compare(b.title, Qt::CaseInsensitive) < 0; });
     return themes;
@@ -279,10 +306,14 @@ static const Scheme *schemeNamed(const QString &token) {
 
 bool isTheme(const QString &token) { return isPaletteTheme(token) || schemeNamed(token); }
 
-QList<BackdropChoice> themeBackdrops(const QString &theme, QString *folder) {
+QList<BackdropChoice> themeBackdrops(const QString &theme) {
     const Scheme *scheme = schemeNamed(theme);
-    if (folder) *folder = scheme ? scheme->dir : QString();
     return scheme ? scheme->backdrops : QList<BackdropChoice>();
+}
+
+QString themePicture(const QString &theme, const QString &token) {
+    const Scheme *scheme = schemeNamed(theme);
+    return scheme ? scheme->pictures.value(token) : QString();
 }
 
 static Theme themeOf(const QPalette &p, const Scheme *scheme) {
@@ -431,10 +462,9 @@ QStringList themeReadability(const ThemeChoice &choice) {
 
 QString copyTheme(const QString &theme, QString *error) {
     ThemeFile file;
-    QString from, name = theme;
+    QString name = theme;
     if (const Scheme *scheme = schemeNamed(theme)) {
         file = *scheme;
-        from = scheme->dir;
     } else {  // dark, light and the desktop's own: the built-in palette's four colours
         const bool light = theme == "light";
         const QPalette palette = builtIn(!light);
@@ -464,9 +494,8 @@ QString copyTheme(const QString &theme, QString *error) {
     if (!out.open(QIODevice::WriteOnly) || out.write(text) != text.size() || !out.commit()) return fail(QString("Could not write %1").arg(out.fileName()));
     for (const BackdropChoice &backdrop : file.backdrops) {
         const QString picture = backdrop.token + ".png";
-        if (!QFile::copy(QDir(from).filePath(picture), to.filePath(picture))) return fail(QString("Could not copy %1").arg(picture));
-        // A copy of a compiled-in picture (a shipped theme whose folder could not be written)
-        // comes out read-only, and this one is to be replaced.
+        if (!QFile::copy(themePicture(theme, backdrop.token), to.filePath(picture))) return fail(QString("Could not copy %1").arg(picture));
+        // The source may be read-only. A copy is meant for editing.
         QFile::setPermissions(to.filePath(picture), QFile::ReadOwner | QFile::WriteOwner | QFile::ReadGroup | QFile::ReadOther);
     }
     return to.path();

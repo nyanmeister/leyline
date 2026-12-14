@@ -45,21 +45,20 @@ QString userThemesFolder();
 // Reads the folders again, writing back any shipped theme whose folder is gone. The
 // theme in use is not applied again; applyTheme does that.
 void reloadThemes();
-// What kept a folder from being a theme, one entry per fault, each led by the folder's name.
+// Unusable themes and pictures, one entry per fault, led by the folder name.
 QStringList themeProblems();
 // Shipped themes the user has changed and this Leyline has a newer original of, each
 // entry led by the folder's name and saying how to get the new one.
 QStringList themeUpdates();
-// What a theme folder's theme.ini and PNGs digest to. A shipped theme's folder that
-// digests as its original does has not been edited.
+// The whole-folder digest for retired themes and records that include PNGs.
 QString themeFolderDigest(const QString &dir);
 // Writes a theme into the user's folder as a copy to edit (its file with notes on the
 // format, and its pictures) and returns the new folder; empty, with the reason, when it
 // could not. Dark, light and system give the built-in palette's four colours.
 QString copyTheme(const QString &theme, QString *error);
-// A theme's pictures for behind the sidebar (backdrop.h), in its file's order, and the
-// folder they are in; none for most themes.
-QList<BackdropChoice> themeBackdrops(const QString &theme, QString *folder = nullptr);
+// Available pictures in picker order, and the file providing a particular choice.
+QList<BackdropChoice> themeBackdrops(const QString &theme);
+QString themePicture(const QString &theme, const QString &token);
 
 // A theme as the picker offers it: its settings token, its name, and its look for a
 // swatch. Dark, light and system show the built-in palettes, since on a desktop that

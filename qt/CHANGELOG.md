@@ -4,7 +4,16 @@ Newest first. Versions up to 0.7.62 (2026-10-27) were written up release by rele
 the long form further down; the later ones are the short list that comes first. What the
 shell does today is in `README.md` and the program's own Help.
 
-## 0.7.63 to 0.8.28 (2026-10-27 to 2026-12-13)
+## 0.7.63 to 0.8.30 (2026-10-27 to 2026-12-14)
+
+- **0.8.30** Full and Lite share all nineteen themes. Full includes the
+  sidebar pictures. Add individual artwork packs to either edition from
+  Options → Theme → Open themes folder, then press Reload themes. A missing
+  picture leaves the palette available.
+
+- **0.8.29** Scriptorium gains Cinder alongside Niche, Carved wall and Full
+  shelf. It replaces Candlelight in the picker. Edited copies of Candlelight
+  remain available as custom themes.
 
 - **0.8.28** Three animated sidebar pictures. In Noir's Nebula, a blue ring
   ripples around a star. Light climbs the dust pillars in Candlelight's Cinder.

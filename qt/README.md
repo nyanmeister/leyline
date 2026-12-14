@@ -52,8 +52,11 @@ that need more than the program itself to explain. What each version added is in
 - `src/theme.*`, `src/theme_file.*` — every colour the shell paints with. Three
   themes follow the desktop: Dark (the default; a dark desktop's own palette, else
   a built-in dark Fusion one), Light (the mirror image) and Follow the desktop. The
-  rest are folders, each a `theme.ini` and its pictures. The shipped ones are in
-  `themes/`, compiled in as originals and written from there into the themes folder
+  rest use `theme.ini` and optional pictures. CMake copies the PNGs from
+  `themes/` into `sidebar-art/` beside the executable. Keep that folder for
+  Full or omit it for Lite. The program also reads packs from `sidebar-art/`
+  in the user's themes folder. The definitions are compiled into the program
+  and written from there into the themes folder
   of Leyline's data, where they are read and can be edited beside the user's own
   (Copy this theme and Reload themes, on the Theme tab of Options). A theme gives four palette colours and, if it likes, the inks a
   palette has no role for (heading, link, tag, bullet, the lit colour, the second

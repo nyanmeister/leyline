@@ -1,4 +1,4 @@
-# Build Leyline's Qt shell on Windows (MSVC x64) and, with -Deploy, make the portable zip.
+# Build Leyline's Qt shell on Windows (MSVC x64) and, with -Deploy, make the release ZIPs.
 # Usage: powershell -NoProfile -ExecutionPolicy Bypass -File packaging\windows\build.ps1 [-Deploy]
 # Prerequisites and the layout the defaults assume are in README.md beside this script.
 # -SignThumbprint <sha1>: Authenticode-sign the exe with a certificate from Cert:\CurrentUser\My.
@@ -15,17 +15,8 @@ param([switch]$Deploy,
       [string]$Timestamp = 'http://timestamp.digicert.com')
 $ErrorActionPreference = 'Stop'
 if (-not $Dist) { $Dist = Join-Path (Split-Path $Source -Parent) 'dist' }
-# Run a GUI-subsystem exe and return its stdout as one string. PowerShell's `&` does not
-# wait for a GUI executable (leyline-qt.exe is one), so a plain capture comes back empty;
-# Start-Process -Wait with a redirected stdout does.
-function Invoke-Gui([string]$exe, [string[]]$arguments) {
-    $tmp = [System.IO.Path]::GetTempFileName()
-    $p = Start-Process -FilePath $exe -ArgumentList $arguments -Wait -NoNewWindow -PassThru -RedirectStandardOutput $tmp
-    $text = (Get-Content $tmp -Raw)
-    Remove-Item $tmp -ErrorAction SilentlyContinue
-    if ($null -eq $text) { $text = '' }
-    return $text.Trim()
-}
+$Dist = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Dist)
+. "$PSScriptRoot\probe.ps1"
 # The licence texts of every crate linked into the Windows build, one after another. MIT and
 # Apache-2.0 both ask that their notice travel with a binary. cargo tree names the crates for
 # this target; their sources, licence files included, are in cargo's registry.
@@ -86,13 +77,13 @@ cmake -S qt -B build-win -G Ninja -DCMAKE_BUILD_TYPE=Release "-DCMAKE_PREFIX_PAT
 if ($LASTEXITCODE -ne 0) { throw "cmake configure failed ($LASTEXITCODE)" }
 cmake --build build-win --config Release -- -k 0
 if ($LASTEXITCODE -ne 0) { throw "cmake build failed ($LASTEXITCODE)" }
-$built = Invoke-Gui (Resolve-Path .\build-win\leyline-qt.exe) @('--version')
+$built = Invoke-LeylineProbe (Resolve-Path .\build-win\leyline-qt.exe) '--version'
 $wanted = (Select-String -Path qt\CMakeLists.txt -Pattern 'project\(leyline-qt VERSION ([0-9.]+)').Matches[0].Groups[1].Value
 Write-Host $built
 if ($built -notmatch ("^leyline-qt " + [regex]::Escape($wanted) + " ")) { throw "built exe reports '$built', source is $wanted" }
 if ($Deploy) {
     $out = Join-Path $Dist 'leyline-qt'
-    Remove-Item -Recurse -Force $out -ErrorAction SilentlyContinue
+    if (Test-Path -LiteralPath $out) { Remove-Item -LiteralPath $out -Recurse -Force }
     New-Item -ItemType Directory -Force -Path $out | Out-Null
     Copy-Item .\build-win\leyline-qt.exe $out
     if ($SignThumbprint -or $SignMetadata) {
@@ -139,10 +130,7 @@ if ($Deploy) {
     Write-CrateLicenses "$lic\rust-crates.txt"
     if (Test-Path "$Hunspell\licenses") { Copy-Item -Recurse "$Hunspell\licenses" "$lic\hunspell" }
     elseif (Test-Path "$Hunspell\lib") { throw "hunspell is linked in but $Hunspell\licenses is missing; rerun build-hunspell.ps1" }
-    $zip = Join-Path $Dist "leyline-qt-win64-$wanted.zip"
-    Compress-Archive -Force -Path "$out\*" -DestinationPath $zip
-    $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
-    [System.IO.File]::WriteAllText("$zip.sha256", "$hash  leyline-qt-win64-$wanted.zip`n", $utf8)
-    Get-Item $zip | Select-Object Name,@{n='MB';e={[int]($_.Length/1MB)}}
-    Write-Host "sha256 $hash"
+    # Archive this exact deployment as Lite, then add just the gallery PNGs for Full.
+    cmake "-DDIST=$Dist" -DWINDOWS=ON -P packaging/artwork.cmake
+    if ($LASTEXITCODE -ne 0) { throw "release packaging failed ($LASTEXITCODE)" }
 }

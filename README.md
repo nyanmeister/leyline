@@ -11,6 +11,8 @@ It is a desktop program in the old sense: Rust and Qt 6 Widgets, no browser
 inside, a page that opens as fast as the window can paint it. Linux is the
 first platform and Windows 10/11 the second.
 
+[Get Leyline](#get-it) · [Theme gallery](#theme-gallery) · [Build from source](#build)
+
 ![A page in Leyline: links, typeset math, tasks and the references to the page from elsewhere](docs/screenshot.png)
 
 ## What it does
@@ -42,12 +44,11 @@ first platform and Windows 10/11 the second.
   until it can. Earlier versions of a page can be recovered.
 - **Several machines.** Two computers can edit one graph at the same time over
   an SSH forward; text typed on both converges.
-- **Dark by default**, with twenty themes to pick from (flat ones, glossy
+- **Dark by default**, with nineteen themes to pick from (flat ones, glossy
   Aero and Windows XP looks by day and by night, bevelled Windows 2000, two
-  one-colour CRTs, Nord and Gruvbox), art behind the sidebar on the Aero
-  pair and on Scriptorium, whose candle flickers while you write, rebindable keys and an interface scale. A theme is a small text file in a
-  folder in your themes folder, so you can change any of them or make your own from the Theme tab of Options
-  ([docs/themes.md](docs/themes.md)). Press `?` in the program for the keys.
+  one-colour CRTs, Nord and Gruvbox), optional [sidebar art](#theme-gallery),
+  rebindable keys and an interface scale. You can [make your own theme](docs/themes.md)
+  from the Theme tab of Options. Press `?` in the program for the keys.
 
 What it does not do yet (queries, among other things) is in
 [docs/roadmap.md](docs/roadmap.md).
@@ -70,13 +71,59 @@ settings stay outside the graph (`~/.local/share/leyline/` and
 
 ## Get it
 
-**Windows:** download `leyline-qt-win64-<version>.zip` from the
-[Releases](https://github.com/nyanmeister/leyline/releases) page, unzip it into
-a folder of its own and start `leyline-qt.exe`. Nothing is installed. The
-program is not code-signed, so Windows shows its SmartScreen notice the first
-time: More info, then Run anyway.
+**Windows 10 and 11 (64-bit)** · Both downloads contain the same program and all
+19 themes. Choose how much sidebar art to bring along.
 
-**Linux:** build it, below. There is no package yet.
+| Download | Sidebar art |
+|---|---|
+| [Full ZIP][full] (recommended) | All 25 pictures, including 13 animations |
+| [Lite ZIP][lite] | None bundled. Add any [art pack](#theme-gallery) later. |
+
+Extract the ZIP into a new folder and run `leyline-qt.exe`. There is no installer.
+The program is unsigned, so Windows may show a SmartScreen notice.
+[Release notes and checksums](https://github.com/nyanmeister/leyline/releases/tag/v0.8.30)
+
+**Linux** · [Build from source](#build). The default build includes all the art.
+
+## Theme gallery
+
+Each ZIP adds pictures to one theme on Windows or Linux. The previews show
+one picture per pack. [See all 25, including animated previews](docs/gallery.md)
+or [download all nine packs in one ZIP][all].
+
+1. In **Options → Theme**, click **Open themes folder**.
+2. Open the ZIP and extract `sidebar-art` into the themes folder. Merge folders
+   if asked. For example, the Noir pack puts `nebula.png` in `sidebar-art/noir/`.
+3. Click **Reload themes**, select the matching theme and pick a picture under **Sidebar art**.
+   Pick **None** for a plain sidebar or turn off **Animate** for a still picture.
+
+| [Noir ZIP][noir] | [Dusk ZIP][dusk] | [Scriptorium ZIP][scriptorium] |
+|:---:|:---:|:---:|
+| ![Nebula, a blue ring of gas around a star](docs/gallery/noir.webp) | ![Veil, a violet cloud of stars](docs/gallery/dusk.webp) | ![Cinder, gold light on pillars of dust](docs/gallery/scriptorium.webp) |
+| Nebula | Veil + 1 more | Cinder + 3 more |
+
+| [Aero ZIP][aero] | [Aero Dark ZIP][aero-dark] | [Tidewater ZIP][tidewater] |
+|:---:|:---:|:---:|
+| ![Bubbles against a blue sky](docs/gallery/aero.webp) | ![Glass Depths, coral under the waves](docs/gallery/aero-dark.webp) | ![Soundings, a brass diving bell](docs/gallery/tidewater.webp) |
+| Bubbles + 4 more | Glass Depths + 5 more | Soundings |
+
+| [Amber ZIP][amber] | [Phosphor ZIP][phosphor] | [Night Sky ZIP][night-sky] |
+|:---:|:---:|:---:|
+| ![Plotter, a satellite orbiting a wireframe globe](docs/gallery/amber.webp) | ![Computer Terminal, green characters on black](docs/gallery/phosphor.webp) | ![Starfield — Lush, stars in a blue haze](docs/gallery/night-sky.webp) |
+| Plotter + 1 more | Computer Terminal | Starfield — Lush + 2 more |
+
+[full]: https://github.com/nyanmeister/leyline/releases/download/v0.8.30/leyline-qt-win64-full-0.8.30.zip
+[lite]: https://github.com/nyanmeister/leyline/releases/download/v0.8.30/leyline-qt-win64-lite-0.8.30.zip
+[all]: https://github.com/nyanmeister/leyline/releases/download/v0.8.30/leyline-art-all-0.8.30.zip
+[noir]: https://github.com/nyanmeister/leyline/releases/download/v0.8.30/leyline-art-noir-0.8.30.zip
+[dusk]: https://github.com/nyanmeister/leyline/releases/download/v0.8.30/leyline-art-dusk-0.8.30.zip
+[scriptorium]: https://github.com/nyanmeister/leyline/releases/download/v0.8.30/leyline-art-scriptorium-0.8.30.zip
+[aero]: https://github.com/nyanmeister/leyline/releases/download/v0.8.30/leyline-art-aero-0.8.30.zip
+[aero-dark]: https://github.com/nyanmeister/leyline/releases/download/v0.8.30/leyline-art-aero-dark-0.8.30.zip
+[tidewater]: https://github.com/nyanmeister/leyline/releases/download/v0.8.30/leyline-art-tidewater-0.8.30.zip
+[amber]: https://github.com/nyanmeister/leyline/releases/download/v0.8.30/leyline-art-amber-0.8.30.zip
+[phosphor]: https://github.com/nyanmeister/leyline/releases/download/v0.8.30/leyline-art-phosphor-0.8.30.zip
+[night-sky]: https://github.com/nyanmeister/leyline/releases/download/v0.8.30/leyline-art-night-sky-0.8.30.zip
 
 ## Build
 
@@ -99,7 +146,7 @@ qt/build/leyline-qt --source '/path/to/a/Logseq graph'
 
 Windows builds natively with the MSVC build tools, Qt 6 and rustup through the
 same CMake project; [packaging/windows](packaging/windows/README.md) has the
-scripts that build it and make the zip.
+scripts that build it and make the ZIPs.
 
 To install for your user on Linux, with a launcher and a rollback copy of the
 previous version:
@@ -126,7 +173,7 @@ packaging/install-user.sh target/release/leyline
 | [qt/CHANGELOG.md](qt/CHANGELOG.md) | what each version added |
 | [docs/themes.md](docs/themes.md) | making a theme of your own, the theme file, art behind the sidebar |
 | [docs/markdown-staging.md](docs/markdown-staging.md) | read-only SQLite archives of a graph |
-| [packaging/windows/README.md](packaging/windows/README.md) | building on Windows and what the portable zip contains |
+| [packaging/windows/README.md](packaging/windows/README.md) | building on Windows and what the portable ZIPs contain |
 | [docs/testing.md](docs/testing.md) | engine tests, the parser fuzzer, benchmarks |
 | [docs/whiteboards.md](docs/whiteboards.md) | how boards are read, and the canvas that is not built |
 | [docs/roadmap.md](docs/roadmap.md) | what is missing, and the permissions problem for shared wikis |

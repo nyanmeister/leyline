@@ -11,7 +11,41 @@ edited there, and none needs a rebuild:
 | Windows | `%LOCALAPPDATA%\leyline\themes\` |
 
 The folder's name is the theme's name in settings: lower-case letters, digits and
-hyphens. To share a theme, zip its folder.
+hyphens. To share a custom theme, zip its folder. **Copy this theme**
+makes a self-contained folder with the pictures currently available.
+
+## Installing sidebar art
+
+Full and Lite have the same 19 themes, including the same styles and colours.
+Full includes the pictures beside the executable. Lite reads pictures you add
+or already have. Neither edition needs a connection to use them.
+
+1. Download one theme's ZIP or the complete set from the [gallery](gallery.md).
+2. In **Options → Theme**, click **Open themes folder**. Open the ZIP and
+   drag its `sidebar-art` folder into the folder Leyline opened. Merge folders
+   when asked. Replacing a file replaces that downloaded picture.
+3. Choose **Reload themes**, then select the theme and a picture. Choose
+   **None** to turn the picture off. Turn off **Animate** for a still.
+
+For example, the Noir pack contains `sidebar-art/noir/nebula.png`. The packs
+contain only PNGs, so extracting one leaves your colours and settings alone.
+To remove a pack, remove its folder inside `sidebar-art` and reload.
+
+For each picture, Leyline takes the first usable file in this order.
+
+1. A picture next to the theme's `theme.ini`, including pictures saved by older
+   releases. Move one of these aside to see a newer copy from a pack.
+2. A picture in `sidebar-art/<theme>/` inside your themes folder.
+3. A picture in `sidebar-art/<theme>/` beside the executable (Full).
+
+Missing pictures are skipped. An unreadable file gets a note on the Theme tab.
+A saved choice returns when its file does. Until then the first available
+picture is used, or no picture if the theme has none. **None** stays off.
+
+To share just a new picture, put it in `sidebar-art/<theme>/` and zip the
+`sidebar-art` folder. Use a lower-case name like `pine-trees.png`. Pack files
+without an entry in `[art]` appear after the listed pictures, in filename
+order, with titles like “Pine trees”. The name `none` is reserved.
 
 ## Making one
 
@@ -47,8 +81,13 @@ the theme's folder missing. From then on the folder is the theme: edit its
   you have changed is left as you made it. If the newer Leyline's version of it
   differs from the one you started from, the Theme tab says so: rename your folder
   to keep yours beside the new one, or delete it to take the new one.
-- **What counts as changed** is the folder's `theme.ini` and PNGs. Other files you
-  keep there, such as a picture's source, are yours and are never touched.
+- **What counts as changed** is the folder's `theme.ini`. Updating the definition
+  leaves every picture and other file in place.
+- **When a theme retires**, Leyline leaves its folder on disk for older versions.
+  An untouched copy disappears from the picker. An edited copy stays as a theme
+  of your own. If you had Candlelight selected, its replacement is Scriptorium
+  with Cinder, or with None if you had turned the picture off. Lite can use
+  Cinder directly from an untouched Candlelight folder when no pack supplies it.
 - `.shipped` in the themes folder is Leyline's record of what it wrote, which is
   how it tells the two cases apart. Without it, a theme that differs from
   Leyline's counts as changed.
@@ -106,14 +145,14 @@ forest = Forest
 ```
 
 offers `forest.png` from the theme's folder as "Forest", beside None, on the Theme
-tab. The first one listed is shown until another is picked. See "Art behind the
+tab. The first available one is shown until another is picked. See "Art behind the
 sidebar" below for what makes a picture work there.
 
 ## What Leyline says about a theme
 
 Under the buttons on the Theme tab:
 
-- **Can't use these folders as themes** lists each fault with its line, for example
+- **Theme and artwork problems** lists each fault with its line, for example
   `dusk-2: line 7: accent = purple is not a colour; write it as #rrggbb`.
 - **Hard to read in this theme** lists, for a theme of your own that is in use, the
   pairs whose contrast is low, with the ratio measured: `text on the sidebar #cad0db
@@ -194,9 +233,9 @@ Plotter are shipped examples. To redraw Plotter with its orbiting satellite,
 run `qt/lab/plotter.sh /tmp/plotter.png` from the repository root with a fresh
 output path. Field Station is Amber's still alternative.
 
-**Nebula** in Noir, **Cinder** in Candlelight and **Veil** in Dusk each loop
-in nine seconds. Sunset is still Dusk's first picture. Pick Veil under
-Options → Theme. Choose None for a plain sidebar.
+**Nebula** in Noir, **Cinder** in Scriptorium and **Veil** in Dusk each loop
+in nine seconds. Scriptorium starts with Niche and Dusk with Sunset. Pick a
+different picture under Options → Theme. Choose None for a plain sidebar.
 
 To redraw the three clouds, run `qt/lab/nebula.sh /tmp/leyline-nebula` with a
 new output directory. The builder needs g++ with OpenMP and ffmpeg. It samples
@@ -277,9 +316,8 @@ size: lossy WebP is a fifteenth of the file.
 ## Shipping a theme with Leyline
 
 1. Make it as a folder of your own, as above, until it looks right.
-2. Move the folder to `qt/themes/<name>/`. The build picks up its `theme.ini` and
-   PNGs without being told and compiles them in as the original, which the program
-   writes into each user's themes folder. A folder's name is what `look/theme` in
+2. Move the folder to `qt/themes/<name>/`. The build embeds `theme.ini` and
+   copies PNGs to `sidebar-art/<name>/` beside the executable. A folder's name is what `look/theme` in
    `leyline.ini` holds; never rename one that has shipped.
 3. Add the name to `shipped[]` in `qt/src/theme.cpp`, which is the picker's order. A
    folder left out of it fails `everyShippedThemeFolderIsInThePickerAndSound`.
@@ -295,8 +333,10 @@ size: lossy WebP is a fifteenth of the file.
 
 To change a theme that already ships, edit it in your own themes folder until it
 looks right, then copy its `theme.ini` and pictures over `qt/themes/<name>/`. The
-build digests each original (`qt/CMakeLists.txt`); once the new build runs, your
-folder matches the original again and counts as untouched.
+next launch compares the definition with its record in `.shipped`. Check the
+result in a fresh profile so that local art does not mask a missing file.
+Run `cmake -DDIST=/path/to/output -P packaging/artwork.cmake` from the repository
+root to make just the packs and their SHA-256 manifest in a separate directory.
 
 ## A new sheet
 
@@ -349,16 +389,19 @@ The tests are in `qt/tests/navigation.cpp`; run one by name with
 | `aThemeFileIsReadKeyByKeyAndSaysWhatIsWrongWithIt` | every key, and each fault's message with its line |
 | `aThemeFileSurvivesBeingWrittenAndReadBack` | 500 generated themes a run, written and read back; prints its seed, replayed with `LEYLINE_THEME_SEED` |
 | `everyShippedThemeFolderIsInThePickerAndSound` | the folders compiled in are the picker's list, and none has a fault |
-| `eachShippedThemeIsWrittenIntoTheThemesFolderAsItsOriginal` | a new profile gets all seventeen folders, byte for byte; the record's digests are the build's, and two are worked by hand |
+| `optionalArtCanBeAddedCopiedAndRemovedWithoutTouchingAPalette` | optional and broken pictures, pack discovery and independent copies |
+| `packsOverrideFullAndRemovingThemRevealsTheOriginal` | local, downloaded and bundled art in order |
+| `eachShippedThemeIsWrittenIntoTheThemesFolderAsItsOriginal` | a new profile gets all sixteen definitions, without any PNGs, and independent digest checks |
 | `editingAShippedThemesFolderChangesThatThemeInItsPlace` | an edited shipped theme is that theme, in its place in the picker |
 | `deletingAShippedThemesFolderGivesTheOriginalBack` | a deleted folder comes back as the original |
-| `anUntouchedOlderCopyOfAShippedThemeIsBroughtUpToDate` | an update replaces an untouched copy, takes away a picture the new one lacks, leaves other files |
+| `anUntouchedOlderCopyOfAShippedThemeIsBroughtUpToDate` | an update replaces an untouched copy, keeps all pictures and other files |
 | `anEditedCopyOfAShippedThemeIsLeftAloneAndTheNewerOneNoted` | an update leaves an edited copy alone and says so on the Theme tab, every time |
 | `withNoRecordAChangedShippedThemeIsLeftAloneAndRecordedAsCurrent` | a themes folder without `.shipped` |
 | `aBrokenEditOfAShippedThemeIsReportedAndNotOfferedUntilFixed` | a fault in a shipped theme's folder is reported like any other |
-| `aThemeInTheUsersFolderIsOfferedAppliedAndReportedWhenWrong` | a theme of the user's with a picture of another width; eight kinds of unusable folder |
+| `aThemeInTheUsersFolderIsOfferedAppliedAndReportedWhenWrong` | a theme of the user's with a picture of another width; seven kinds of unusable folder |
 | `copyingAThemeMakesAFolderThatReadsBackAsTheSameTheme` | Copy this theme, for a theme with a sheet and pictures and for Dark |
-| `theThemeTabCopiesReloadsAndReportsTheUsersThemes` | the three buttons, the notes under them, and thirty-one themes in a dialog no taller than before |
+| `theThemeTabCopiesReloadsAndReportsTheUsersThemes` | the three buttons, the notes under them, and thirty themes in a dialog no taller than before |
+| `retiringCandlelightKeepsThePictureAndRecognisesCustomCopies` | an untouched old theme, its replacement picture, None and a user's own edits |
 | `everyThemeKeepsItsTextReadable` | the contrast floors, for every theme, and the program's own report of them |
 | `aSheetThemeFillsItsSheetBuildsAWindowAndLeavesNothingBehind` | no `@ink@` left unfilled; a window can be built under the sheet; the sheet is gone after |
 | `aBackdropPaintsTheSidebarWashesTheListsAndOutlinesTheText` | the shipped pictures and their sizes; the wash's strength; outline on and off |
