@@ -62,7 +62,7 @@ static QString sheetOf(const Scheme &scheme) {
 
 // A pack adds files without editing a theme. Its known names keep their order
 // and captions from [art]. Additional pictures can travel without an INI.
-static void resolvePictures(Scheme *scheme, bool retiredCandlelight, QStringList *problems) {
+static void resolvePictures(Scheme *scheme, QStringList *problems) {
     const QString subdir = "sidebar-art/" + scheme->token;
     const QDir themes(userThemesFolder());
     const QDir local(themes.filePath(scheme->token)), pack(themes.filePath(subdir));
@@ -84,12 +84,7 @@ static void resolvePictures(Scheme *scheme, bool retiredCandlelight, QStringList
         const QString name = choice.token + ".png";
         // A picture the user has put beside theme.ini wins over a download,
         // which wins over Full. Lite simply lacks the last directory.
-        QList<QDir> roots{local, pack, bundled};
-        // A direct upgrade from Candlelight to Lite already has Cinder
-        // in the retired folder. Never borrow from an edited theme.
-        if (retiredCandlelight && scheme->token == "scriptorium" && choice.token == "cinder")
-            roots.append(QDir(themes.filePath("candlelight")));
-        for (const QDir &root : std::as_const(roots)) {
+        for (const QDir &root : {local, pack, bundled}) {
             const QString path = root.filePath(name);
             if (!QFileInfo(path).isFile()) continue;
             QImageReader picture(path, "png");
@@ -262,17 +257,13 @@ static Themes readThemes() {
         if (readTheme(QFileInfo(placed).isDir() ? placed : QString(":/themes/") + token, token, &scheme, &themes.problems)) themes.schemes << scheme;
     }
     const int theirs = themes.schemes.size();
-    bool retiredCandlelight = false;
     for (const QString &name : folder.entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name)) {
         if (isShipped(name) || name.startsWith('.')) continue;  // read above; a folder being written
         if (name == "sidebar-art" && !folder.exists(name + "/theme.ini")) continue;
         // An unchanged folder from a retired theme belongs to the old release.
         // Leave it for rollback. Edits and unrecorded folders are the user's.
         const QString original = placed.value(name);
-        if (!original.isEmpty() && themeFolderDigest(folder.filePath(name)) == original) {
-            if (name == "candlelight") retiredCandlelight = true;
-            continue;
-        }
+        if (!original.isEmpty() && themeFolderDigest(folder.filePath(name)) == original) continue;
         const bool taken = isPaletteTheme(name);
         Scheme scheme;
         scheme.own = true;
@@ -280,7 +271,7 @@ static Themes readThemes() {
         else if (taken) themes.problems << name + ": Leyline has a theme of this name; rename the folder";
         else if (readTheme(folder.filePath(name), name, &scheme, &themes.problems)) themes.schemes << scheme;
     }
-    for (Scheme &scheme : themes.schemes) resolvePictures(&scheme, retiredCandlelight, &themes.problems);
+    for (Scheme &scheme : themes.schemes) resolvePictures(&scheme, &themes.problems);
     std::stable_sort(themes.schemes.begin() + theirs, themes.schemes.end(),
                      [](const Scheme &a, const Scheme &b) { return a.title.compare(b.title, Qt::CaseInsensitive) < 0; });
     return themes;

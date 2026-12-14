@@ -33,8 +33,8 @@ To remove a pack, remove its folder inside `sidebar-art` and reload.
 
 For each picture, Leyline takes the first usable file in this order.
 
-1. A picture next to the theme's `theme.ini`, including pictures saved by older
-   releases. Move one of these aside to see a newer copy from a pack.
+1. A picture next to the theme's `theme.ini`. Move it aside to see the copy
+   from a pack.
 2. A picture in `sidebar-art/<theme>/` inside your themes folder.
 3. A picture in `sidebar-art/<theme>/` beside the executable (Full).
 
@@ -86,8 +86,7 @@ the theme's folder missing. From then on the folder is the theme: edit its
 - **When a theme retires**, Leyline leaves its folder on disk for older versions.
   An untouched copy disappears from the picker. An edited copy stays as a theme
   of your own. If you had Candlelight selected, its replacement is Scriptorium
-  with Cinder, or with None if you had turned the picture off. Lite can use
-  Cinder directly from an untouched Candlelight folder when no pack supplies it.
+  with Cinder, or with None if you had turned the picture off.
 - `.shipped` in the themes folder is Leyline's record of what it wrote, which is
   how it tells the two cases apart. Without it, a theme that differs from
   Leyline's counts as changed.

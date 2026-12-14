@@ -4,7 +4,12 @@ Newest first. Versions up to 0.7.62 (2026-10-27) were written up release by rele
 the long form further down; the later ones are the short list that comes first. What the
 shell does today is in `README.md` and the program's own Help.
 
-## 0.7.63 to 0.8.30 (2026-10-27 to 2026-12-14)
+## 0.7.63 to 0.8.31 (2026-10-27 to 2026-12-14)
+
+- **0.8.31** The Windows downloads are smaller. They no longer carry
+  Microsoft's runtime installer, whose DLLs were already beside the program,
+  or the DirectX shader compiler, which Leyline never loaded. The program and
+  the sidebar pictures are the same as in 0.8.30.
 
 - **0.8.30** Full and Lite share all nineteen themes. Full includes the
   sidebar pictures. Add individual artwork packs to either edition from

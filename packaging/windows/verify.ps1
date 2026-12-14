@@ -53,3 +53,8 @@ $env:QT_QPA_PLATFORM = 'offscreen'
 Invoke-LeylineProbe (Resolve-Path .\build-win\leyline-qt.exe) '--spelling'
 Write-Host '-- packaged files'
 Get-ChildItem $out -Recurse -File | ForEach-Object { "{0,10} {1}" -f $_.Length, $_.FullName.Substring($out.Length + 1) }
+# Dead weight build.ps1 tells windeployqt to leave out. A changed option would bring it
+# back without any other sign than the size of the download.
+foreach ($name in 'vc_redist.x64.exe', 'dxcompiler.dll', 'dxil.dll', 'opengl32sw.dll', 'D3Dcompiler_47.dll') {
+    if (Test-Path -LiteralPath (Join-Path $out $name)) { throw "$name is in the package" }
+}

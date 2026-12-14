@@ -45,8 +45,8 @@ listed in it, all from that same run, in the output directory.
   [the packaged instructions](zip/README.txt).
 
 `verify.ps1` runs the two Qt suites offscreen and the engine and bridge tests,
-checks the release hashes, asks the staged exe for `--version` and `--spelling`
-and lists the packaged files. Pass the same `-Dist` as in the build.
+checks the release hashes, asks the staged exe for `--version` and `--spelling`,
+lists the packaged files and fails if the installer or shader compiler is among them. Pass the same `-Dist` as in the build.
 
 To make just the artwork packs and their checksums on any host with CMake
 3.20 or newer, run this from the checkout root with a separate output folder.
@@ -57,8 +57,9 @@ cmake -DDIST=../art-dist -P packaging/artwork.cmake
 
 ## What both Windows ZIPs include
 
-- `leyline-qt.exe`, the Qt DLLs and plugins it needs (windeployqt), the Visual C++ runtime
-  DLLs beside the exe, and `vc_redist.x64.exe` as a fallback.
+- `leyline-qt.exe`, the Qt DLLs and plugins it needs (windeployqt), and the Visual C++ runtime
+  DLLs beside the exe. Microsoft's runtime installer and the DirectX shader compiler
+  are left out: the DLLs make the first redundant and Leyline never loads the second.
 - `dictionaries\`: the bundled en_US Hunspell dictionary and its licence.
 - `README.txt` (from `zip\README.txt`), `LICENSE.txt`, `NOTICE.md`.
 - `licenses\`: Qt's LGPL-3.0, the font licences, Hunspell's, and `rust-crates.txt`, the

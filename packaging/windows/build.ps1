@@ -107,11 +107,15 @@ if ($Deploy) {
     # The bundled en_US dictionary (qt/dictionaries, copied into the build tree by CMake),
     # with its own licence beside it.
     Copy-Item -Recurse .\build-win\dictionaries "$out\dictionaries"
-    & "$qt\bin\windeployqt.exe" --release --no-translations --no-system-d3d-compiler --no-opengl-sw "$out\leyline-qt.exe"
+    # Left out on purpose, 41 MB between them: Microsoft's runtime installer (--no-compiler-runtime
+    # skips only vc_redist.x64.exe; the runtime DLLs are copied below) and the DirectX shader
+    # compiler (dxcompiler.dll, dxil.dll), which serves Qt's Direct3D 12 renderer and which a
+    # QWidgets program never loads.
+    & "$qt\bin\windeployqt.exe" --release --no-translations --no-compiler-runtime --no-system-d3d-compiler --no-system-dxc-compiler --no-opengl-sw "$out\leyline-qt.exe"
     if ($LASTEXITCODE -ne 0) { throw "windeployqt failed ($LASTEXITCODE)" }
     # App-local VC++ runtime (Microsoft permits redistributing these DLLs beside the exe):
     # a fresh Windows 11 has no vcruntime140.dll and the exe dies with 0xC0000135 without
-    # them. vc_redist.x64.exe stays in the zip as the fallback.
+    # them.
     $crt = Get-ChildItem (Join-Path $BuildTools 'VC\Redist\MSVC') -Directory | Where-Object Name -match '^\d' | Sort-Object { [version]$_.Name } -Descending | Select-Object -First 1
     $crtDir = Get-ChildItem "$($crt.FullName)\x64" -Directory | Where-Object Name -like 'Microsoft.VC*.CRT' | Select-Object -First 1
     Copy-Item "$($crtDir.FullName)\*.dll" $out

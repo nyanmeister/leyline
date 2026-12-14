@@ -81,7 +81,7 @@ settings stay outside the graph (`~/.local/share/leyline/` and
 
 Extract the ZIP into a new folder and run `leyline-qt.exe`. There is no installer.
 The program is unsigned, so Windows may show a SmartScreen notice.
-[Release notes and checksums](https://github.com/nyanmeister/leyline/releases/tag/v0.8.30)
+[Release notes and checksums](https://github.com/nyanmeister/leyline/releases/tag/v0.8.31)
 
 **Linux** · [Build from source](#build). The default build includes all the art.
 
@@ -112,18 +112,18 @@ or [download all nine packs in one ZIP][all].
 | ![Plotter, a satellite orbiting a wireframe globe](docs/gallery/amber.webp) | ![Computer Terminal, green characters on black](docs/gallery/phosphor.webp) | ![Starfield — Lush, stars in a blue haze](docs/gallery/night-sky.webp) |
 | Plotter + 1 more | Computer Terminal | Starfield — Lush + 2 more |
 
-[full]: https://github.com/nyanmeister/leyline/releases/download/v0.8.30/leyline-qt-win64-full-0.8.30.zip
-[lite]: https://github.com/nyanmeister/leyline/releases/download/v0.8.30/leyline-qt-win64-lite-0.8.30.zip
-[all]: https://github.com/nyanmeister/leyline/releases/download/v0.8.30/leyline-art-all-0.8.30.zip
-[noir]: https://github.com/nyanmeister/leyline/releases/download/v0.8.30/leyline-art-noir-0.8.30.zip
-[dusk]: https://github.com/nyanmeister/leyline/releases/download/v0.8.30/leyline-art-dusk-0.8.30.zip
-[scriptorium]: https://github.com/nyanmeister/leyline/releases/download/v0.8.30/leyline-art-scriptorium-0.8.30.zip
-[aero]: https://github.com/nyanmeister/leyline/releases/download/v0.8.30/leyline-art-aero-0.8.30.zip
-[aero-dark]: https://github.com/nyanmeister/leyline/releases/download/v0.8.30/leyline-art-aero-dark-0.8.30.zip
-[tidewater]: https://github.com/nyanmeister/leyline/releases/download/v0.8.30/leyline-art-tidewater-0.8.30.zip
-[amber]: https://github.com/nyanmeister/leyline/releases/download/v0.8.30/leyline-art-amber-0.8.30.zip
-[phosphor]: https://github.com/nyanmeister/leyline/releases/download/v0.8.30/leyline-art-phosphor-0.8.30.zip
-[night-sky]: https://github.com/nyanmeister/leyline/releases/download/v0.8.30/leyline-art-night-sky-0.8.30.zip
+[full]: https://github.com/nyanmeister/leyline/releases/download/v0.8.31/leyline-qt-win64-full-0.8.31.zip
+[lite]: https://github.com/nyanmeister/leyline/releases/download/v0.8.31/leyline-qt-win64-lite-0.8.31.zip
+[all]: https://github.com/nyanmeister/leyline/releases/download/v0.8.31/leyline-art-all-0.8.31.zip
+[noir]: https://github.com/nyanmeister/leyline/releases/download/v0.8.31/leyline-art-noir-0.8.31.zip
+[dusk]: https://github.com/nyanmeister/leyline/releases/download/v0.8.31/leyline-art-dusk-0.8.31.zip
+[scriptorium]: https://github.com/nyanmeister/leyline/releases/download/v0.8.31/leyline-art-scriptorium-0.8.31.zip
+[aero]: https://github.com/nyanmeister/leyline/releases/download/v0.8.31/leyline-art-aero-0.8.31.zip
+[aero-dark]: https://github.com/nyanmeister/leyline/releases/download/v0.8.31/leyline-art-aero-dark-0.8.31.zip
+[tidewater]: https://github.com/nyanmeister/leyline/releases/download/v0.8.31/leyline-art-tidewater-0.8.31.zip
+[amber]: https://github.com/nyanmeister/leyline/releases/download/v0.8.31/leyline-art-amber-0.8.31.zip
+[phosphor]: https://github.com/nyanmeister/leyline/releases/download/v0.8.31/leyline-art-phosphor-0.8.31.zip
+[night-sky]: https://github.com/nyanmeister/leyline/releases/download/v0.8.31/leyline-art-night-sky-0.8.31.zip
 
 ## Build
 

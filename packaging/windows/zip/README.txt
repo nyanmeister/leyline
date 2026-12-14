@@ -56,7 +56,6 @@ NOTICE.md says who wrote the program and what it includes. The licences of
 everything bundled in this folder are under licenses\: Qt (LGPL-3.0; the Qt
 DLLs here are unmodified and may be replaced with your own build of the same
 Qt version), the Rust crates linked into the program, Hunspell, the fonts and
-the dictionary. The msvcp140*.dll, vcruntime140*.dll, concrt140.dll,
-vccorlib140.dll files and vc_redist.x64.exe are Microsoft's Visual C++
-runtime, redistributed as Microsoft permits. dxcompiler.dll and dxil.dll are
-Microsoft's DirectX Shader Compiler as shipped with Qt.
+the dictionary. The msvcp140*.dll, vcruntime140*.dll, concrt140.dll and
+vccorlib140.dll files are Microsoft's Visual C++ runtime, redistributed as
+Microsoft permits.
